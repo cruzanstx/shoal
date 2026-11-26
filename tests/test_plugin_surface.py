@@ -1,0 +1,368 @@
+#!/usr/bin/env python3
+"""Plugin surface — the tools, /swarm, and the human board view.
+
+Registration is exercised through a stand-in ctx (the same objects Plugin Doctor
+checks), and the handlers through real boards on disk. No inference: every
+"worker" here is the stub.
+"""
+import json
+import os
+import shutil
+import subprocess
+import sys
+import time
+import tempfile
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+PKG = os.path.dirname(HERE)
+sys.path.insert(0, PKG)
+sys.path.insert(0, os.path.dirname(PKG))
+
+# This suite must never touch the board of the conversation running it: the
+# gateway exports HERMES_SESSION_* into child shells, so an unisolated run
+# writes its fake posts into a real thread's board. Point the swarm home at a
+# scratch dir BEFORE importing the plugin, and hide the session identity.
+_SWARM_HOME = tempfile.mkdtemp(prefix="swarm-surface-home-")
+os.environ["HERMES_SWARM_HOME"] = _SWARM_HOME
+os.environ.pop("HERMES_SWARM_ROOT", None)
+for _var in ("HERMES_SESSION_PLATFORM", "HERMES_SESSION_THREAD_ID", "HERMES_SESSION_CHAT_ID",
+             "HERMES_SESSION_ID", "HERMES_SESSION_CHAT_NAME"):
+    os.environ.pop(_var, None)
+
+import importlib.util  # noqa: E402
+
+spec = importlib.util.spec_from_file_location(
+    "hermes_swarm", os.path.join(PKG, "__init__.py"),
+    submodule_search_locations=[PKG])
+plugin = importlib.util.module_from_spec(spec)
+sys.modules["hermes_swarm"] = plugin
+spec.loader.exec_module(plugin)
+
+tools = plugin.tools
+engine = plugin.engine
+
+FAILS = []
+
+
+def check(label, got, want):
+    if got != want:
+        FAILS.append(label)
+        print(f"  FAIL {label}: got {got!r} want {want!r}")
+    else:
+        print(f"  ok   {label}")
+
+
+class FakeCtx:
+    """The registration surface Plugin Doctor also uses."""
+
+    def __init__(self):
+        self.tools = []
+        self.commands = []
+        self.cli = []
+        self.config = {}
+
+    def register_tool(self, **kw):
+        self.tools.append(kw)
+
+    def register_command(self, name, handler, description="", args_hint=""):
+        self.commands.append({"name": name, "handler": handler,
+                              "description": description, "args_hint": args_hint})
+
+    def register_cli_command(self, name, help, setup_fn, handler_fn):
+        self.cli.append({"name": name, "help": help,
+                         "setup_fn": setup_fn, "handler_fn": handler_fn})
+
+    def get_config(self, key, default=None):
+        return self.config.get(key, default)
+
+    def set_config(self, key, value):
+        self.config[key] = value
+
+
+print("plugin surface — registration")
+ctx = FakeCtx()
+plugin.register(ctx)
+check("all swarm tools registered", sorted(t["name"] for t in ctx.tools),
+      ["swarm_add", "swarm_board_pane", "swarm_boards", "swarm_capture",
+       "swarm_init", "swarm_post", "swarm_read", "swarm_reconcile",
+       "swarm_review", "swarm_status", "swarm_tick", "swarm_use"])
+check("one toolset", {t["toolset"] for t in ctx.tools}, {"swarm"})
+check("/swarm registered", [c["name"] for c in ctx.commands], ["swarm"])
+check("hermes swarm registered", [c["name"] for c in ctx.cli], ["swarm"])
+check("every tool has a schema name matching its registration",
+      all(t["schema"]["name"] == t["name"] for t in ctx.tools), True)
+check("every tool handler is callable", all(callable(t["handler"]) for t in ctx.tools), True)
+check("tick requires a bounded max in its schema",
+      "max" in tools.SWARM_TICK["parameters"]["properties"], True)
+check("post requires text", tools.SWARM_POST["parameters"]["required"], ["text"])
+
+print("plugin surface — status is the human board view")
+tmp = tempfile.mkdtemp(prefix="swarmplug-")
+try:
+    b = engine.Board(tmp)
+    b.init("plugin test")
+    b.create_channel("alpha", "area")
+    b.add("w1", "do the thing", channels=["alpha"])
+    b.add("verifier", "check the thing")
+    b.set_cursor("w1", b.head())
+    b.set_cursor("verifier", b.head())
+    b.post("coordinator", "@w1 start on ticket A", channel="alpha")
+
+    st = json.loads(tools.handle_status({"root": tmp}))
+    check("status names the board", st["title"], "plugin test")
+    check("status lists channels", st["channels"], ["alpha"])
+    by_name = {m["name"]: m for m in st["members"]}
+    check("status reports both members", sorted(by_name), ["verifier", "w1"])
+    check("status shows pending work for w1", by_name["w1"]["wake_pending"], 1)
+    check("status shows verifier parked", by_name["verifier"]["wake_pending"], 0)
+    check("status shows channels per member", by_name["w1"]["channels"], ["alpha"])
+    check("status reports no session before a pane exists", by_name["w1"]["session"], "")
+
+    print("plugin surface — reconcile is reachable from a tool")
+    rec_home = tempfile.mkdtemp(prefix="swarm-rec-")
+    old_home = os.environ.get("HERMES_SWARM_HOME")
+    os.environ["HERMES_SWARM_HOME"] = rec_home
+    os.environ["HERMES_SESSION_PLATFORM"] = "discord"
+    os.environ["HERMES_SESSION_THREAD_ID"] = "rec-thread"
+    try:
+        rb = tools._board("", create=True)
+        tools.handle_add({"name": "w9", "brief": "own the thing"})
+        rb.patch_member("w9", state="working")     # simulate an interrupted tick
+        notyet = json.loads(tools.handle_reconcile({"name": "w9"}))
+        check("reconcile releases a working member", notyet["reconciled"], True)
+        check("reconcile leaves the member waiting",
+              rb.load()["members"]["w9"]["state"], "waiting")
+        check("reconcile without advance does not move the cursor",
+              notyet["advanced_to"], None)
+        rb.patch_member("w9", state="working")
+        adv = json.loads(tools.handle_reconcile({"name": "w9", "advance": True}))
+        check("reconcile --advance moves the cursor to head",
+              adv["advanced_to"], rb.head())
+        again = json.loads(tools.handle_reconcile({"name": "w9"}))
+        check("reconcile on a parked member is a no-op", again["reconciled"], False)
+        check("reconcile of an unknown member errors",
+              "error" in json.loads(tools.handle_reconcile({"name": "nobody"})), True)
+    finally:
+        if old_home is None:
+            os.environ.pop("HERMES_SWARM_HOME", None)
+        else:
+            os.environ["HERMES_SWARM_HOME"] = old_home
+        for var in ("HERMES_SESSION_PLATFORM", "HERMES_SESSION_THREAD_ID"):
+            os.environ.pop(var, None)
+        shutil.rmtree(rec_home, ignore_errors=True)
+
+    print("plugin surface — a post that wakes nobody says so")
+    fresh_home = tempfile.mkdtemp(prefix="swarm-warn-")
+    old_home = os.environ.get("HERMES_SWARM_HOME")
+    os.environ["HERMES_SWARM_HOME"] = fresh_home
+    os.environ["HERMES_SESSION_PLATFORM"] = "discord"
+    os.environ["HERMES_SESSION_THREAD_ID"] = "warn-thread"
+    try:
+        fresh = tools._board("", create=True)
+        warn = json.loads(tools.handle_post({"text": "@ghost do the thing"}))
+        check("post to a nonexistent member still records", isinstance(warn["seq"], int), True)
+        check("post to a nonexistent member carries a warning",
+              "no member named ghost" in warn.get("warning", ""), True)
+        check("post reports who it actually woke", warn["woken"], [])
+        added = json.loads(tools.handle_add({"name": "w1", "brief": "own the parser"}))
+        check("swarm_add creates the member", added["members"], ["w1"])
+        fresh.set_cursor("w1", fresh.head())
+        real = json.loads(tools.handle_post({"text": "@w1 real ticket"}))
+        check("post to a real member reports it woke it", real["woken"], ["w1"])
+        check("no warning when the post wakes someone", "warning" not in real, True)
+        dup = json.loads(tools.handle_add({"name": "w1", "brief": "again"}))
+        check("adding a duplicate member is refused", "error" in dup, True)
+        check("an invalid member name is refused",
+              "error" in json.loads(tools.handle_add({"name": "Bad Name", "brief": "x"})), True)
+
+        print("plugin surface — use binds and unbinds")
+        bound = json.loads(tools.handle_use({"key": os.path.basename(fresh.root)}))
+        check("use binds by key", bound["bound"], True)
+        check("use reports the root", bound["root"], fresh.root)
+        unb = json.loads(tools.handle_use({"key": ""}))
+        check("an empty key unbinds", unb["bound"], False)
+        check("after unbinding we are back on our own board",
+              tools._root(""), fresh.root)
+    finally:
+        if old_home is None:
+            os.environ.pop("HERMES_SWARM_HOME", None)
+        else:
+            os.environ["HERMES_SWARM_HOME"] = old_home
+        for var in ("HERMES_SESSION_PLATFORM", "HERMES_SESSION_THREAD_ID"):
+            os.environ.pop(var, None)
+        shutil.rmtree(fresh_home, ignore_errors=True)
+
+    print("plugin surface — read respects a member's view")
+    coordinator_view = json.loads(tools.handle_read({"root": tmp}))
+    verifier_view = json.loads(tools.handle_read({"root": tmp, "as_agent": "verifier"}))
+    check("coordinator sees channel traffic",
+          any(p["channel"] == "alpha" for p in coordinator_view), True)
+    check("verifier does not see alpha chatter",
+          all(p["channel"] != "alpha" or p["text"].startswith("@verifier")
+              for p in verifier_view), True)
+    limited = json.loads(tools.handle_read({"root": tmp, "limit": 1}))
+    check("limit returns the tail", len(limited), 1)
+
+    print("plugin surface — post wakes the named member")
+    before = json.loads(tools.handle_post({"root": tmp, "text": "@verifier check A"}))
+    check("post returns its seq", isinstance(before["seq"], int), True)
+    check("post wakes the verifier", len(b.waking_messages("verifier")), 1)
+    check("empty post refused", "error" in json.loads(tools.handle_post({"root": tmp, "text": "  "})), True)
+    refusal = json.loads(tools.handle_post({"root": tmp, "text": "@#main hello"}))
+    check("@#main refused at post time", "error" in refusal, True)
+    check("refusal tells the user to use @all", "@all" in refusal["error"], True)
+
+    print("plugin surface — tick is bounded and reports what started")
+    cmd = f"bash {os.path.join(HERE, 'stub_worker.sh')} --name {{name}} --prompt {{prompt}} --root {{root}} --mode star"
+    dry = json.loads(tools.handle_tick({"root": tmp, "max": 1, "cmd": cmd, "dry_run": True}))
+    check("dry run starts nothing", dry["dry_run"], True)
+    check("dry run lists candidates", set(dry["would_start"]) <= {"w1", "verifier"}, True)
+    check("dry run changed no state",
+          all(m["state"] == "waiting" for m in b.load()["members"].values()), True)
+    ran = json.loads(tools.handle_tick({"root": tmp, "max": 1, "cmd": cmd}))
+    check("tick started exactly one worker", len(ran), 1)
+    check("tick reports a return code", ran[0].get("rc"), 0)
+    check("tick leaves the rest parked",
+          sum(len(b.waking_messages(n)) for n in ("w1", "verifier")), 1)
+    none_left = json.loads(tools.handle_tick({"root": tmp, "max": 1, "cmd": cmd,
+                                              "dry_run": True}))["ready"]
+    check("dry run after the tick still lists the remaining worker",
+          set(none_left) <= {"w1", "verifier"}, True)
+    bad = json.loads(tools.handle_tick({"root": tmp, "max": 1, "cmd": ""}))
+    check("tick refuses an empty command", "error" in bad, True)
+
+    print("plugin surface — capture shows a real turn")
+    cap = tools.handle_capture({"root": tmp, "name": "w1"})
+    check("capture names the member's run", "stub w1 ran" in cap, True)
+    check("capture of an unknown member errors",
+          "error" in tools.handle_capture({"root": tmp, "name": "nobody"}), True)
+    # `name` is interpolated into a filesystem path, so it must be validated
+    # against the roster. The escape must be demonstrated against a file that
+    # ACTUALLY EXISTS outside members/, or the check passes merely because the
+    # path is missing and proves nothing.
+    escape_dir = os.path.join(tmp, "outside")
+    os.makedirs(escape_dir, exist_ok=True)
+    with open(os.path.join(escape_dir, "turn.log"), "w") as f:
+        f.write("PRIVATE-NOT-A-MEMBER\n")
+    out = tools.handle_capture({"root": tmp, "name": "../outside"})
+    check("capture refuses a traversal that would read a real file",
+          "error" in out, True)
+    check("and never returns that file's content", "PRIVATE-NOT-A-MEMBER" in out, False)
+    for bad in ("../outside", "../outside/turn", "../../etc/passwd", "w1/../../w1"):
+        out = tools.handle_capture({"root": tmp, "name": bad})
+        check(f"capture refuses the traversal name {bad!r}", "error" in out, True)
+
+    print("plugin surface — swarm_review sandboxes the live plugin read-only")
+    import shutil as _sh
+    import subprocess as _sp
+    # Either backend is acceptable: bwrap (a mount namespace) or landlock (the
+    # kernel LSM, zero installs). Require SOME backend, and require that whichever
+    # backend is chosen actually blocks the write.
+    _ll = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "landlock_ro.py")
+    check("a sandbox backend exists (bwrap or landlock)",
+          bool(_sh.which("bwrap")) or os.path.exists(_ll), True)
+    if _sh.which("bwrap") or os.path.exists(_ll):
+        snap = json.loads(tools.handle_review({"action": "snapshot", "label": "sandbox-t",
+                                               "root": tmp}))
+        check("review snapshot succeeds", snap["rc"], 0)
+        # Inside the sandbox the LIVE plugin must be unwritable. This is the whole
+        # point: a prompt rule is not isolation, the mount is.
+        # Target a file that EXISTS in the copy and assert the reason: pointing at a
+        # missing path yields "No such file", so `echo BLOCKED` would pass even with
+        # no sandbox at all (caught by mutation-testing this very check).
+        live_engine = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "engine.py"))
+        probe = json.loads(tools.handle_review({
+            "action": "run", "label": "sandbox-t", "root": tmp,
+            "command": f"echo tampered >> {live_engine} && echo WROTE || echo BLOCKED"}))
+        check("the live plugin cannot be written from the sandbox",
+              "WROTE" in probe["output"], False)
+        # The refusal must come from the kernel, not from a missing file. bwrap
+        # reports "Read-only file system"; landlock reports "Permission denied".
+        # Both are refusals; "No such file or directory" is NOT.
+        #
+        # Probe a path that is guaranteed to exist INSIDE the sandbox regardless
+        # of where the plugin lives. bwrap replaces `/tmp` with a tmpfs, so a
+        # plugin checked out under /tmp is invisible in there and the probe would
+        # report "No such file" -- which would also pass if no sandbox existed at
+        # all. /etc/hostname exists everywhere, is outside the snapshot, and is
+        # still denied by both backends.
+        blob = probe["output"] + probe["stderr"]
+        # When the plugin itself lives under /tmp, bwrap's tmpfs makes it
+        # invisible inside the sandbox: the probe reports "Directory nonexistent"
+        # before any permission check happens. That proves nothing either way, so
+        # the authoritative refusal check below uses a path that exists in every
+        # namespace. (Real deployments keep the plugin under $HOME.)
+        live_visible = ("No such file" not in blob) and ("Directory nonexistent" not in blob)
+        if live_visible:
+            check("and the kernel refuses it, not a missing path",
+                  ("Read-only file system" in blob) or ("Permission denied" in blob), True)
+        else:
+            print("  --   live plugin is under a path the sandbox hides; using the /etc probe")
+        # Location-independent: /etc/hostname exists inside the sandbox, is not the
+        # snapshot, and both backends deny the write with a kernel error. Unlike a
+        # missing path, "Read-only file system"/"Permission denied" here cannot be
+        # produced without an actual sandbox.
+        inv2 = json.loads(tools.handle_review({
+            "action": "run", "label": "sandbox-t", "root": tmp,
+            "command": "echo tampered >> /etc/hostname && echo WROTE || echo BLOCKED"}))
+        blob2 = inv2["output"] + inv2["stderr"]
+        check("a path outside the snapshot is refused by the kernel",
+              ("Read-only file system" in blob2) or ("Permission denied" in blob2), True)
+        check("and that probe wrote nothing", "WROTE" in inv2["output"], False)
+    else:
+        print("  --   bwrap not installed: sandbox checks skipped")
+
+    print("plugin surface — missing board is an error, not a crash")
+    gone = os.path.join(tmp, "no-board")
+    check("status on a missing board errors",
+          "error" in json.loads(tools.handle_status({"root": gone})), True)
+    check("read on a missing board errors",
+          "error" in json.loads(tools.handle_read({"root": gone})), True)
+
+    print("plugin surface — the human board pane")
+    import tmuxrun as _tm
+    if _tm.has_tmux():
+        info = json.loads(tools.handle_board_pane({"root": tmp}))
+        board_session = info["session"]
+        try:
+            check("board pane names itself after the board", board_session.startswith("swarm-"), True)
+            check("board pane is attachable", board_session in info["attach"], True)
+            check("read-only attach offered", "-r" in info["attach_read_only"], True)
+            check("board pane exists", _tm.session_exists(board_session), True)
+            frame = ""
+            for _ in range(40):          # the pane draws on its first iteration
+                frame = subprocess.run(["tmux", "capture-pane", "-p", "-t", board_session],
+                                       capture_output=True, text=True).stdout
+                if "plugin test" in frame:
+                    break
+                time.sleep(0.25)
+            check("board pane renders the title", "plugin test" in frame, True)
+            check("board pane lists members", "w1" in frame and "verifier" in frame, True)
+            again = json.loads(tools.handle_board_pane({"root": tmp}))
+            check("board pane is reused, not duplicated", again["session"], board_session)
+            subprocess.run(["tmux", "kill-session", "-t", board_session], capture_output=True)
+        finally:
+            _tm.subprocess.run(["tmux", "kill-session", "-t", board_session],
+                               capture_output=True)
+    else:
+        print("  skip tmux board pane (tmux not installed)")
+
+    print("plugin surface — /swarm dispatch")
+    check("/swarm help lists commands", "status" in plugin._slash("help"), True)
+    check("/swarm status works", "plugin test" in plugin._slash(f"status {tmp}"), True)
+    check("/swarm unknown command explains itself",
+          "unknown" in plugin._slash("nope"), True)
+    attached = plugin._slash("attach w1")
+    check("/swarm attach explains the missing pane", "no pane" in attached, True)
+    posted = plugin._slash(f"post --text @w1 hello again")
+    check("/swarm post writes to the default board or errors clearly",
+          ("seq" in posted) or ("no swarm board" in posted), True)
+finally:
+    shutil.rmtree(tmp, ignore_errors=True)
+    shutil.rmtree(_SWARM_HOME, ignore_errors=True)
+
+print()
+if FAILS:
+    print(f"{len(FAILS)} FAILURES: {FAILS}")
+    sys.exit(1)
+print("all plugin surface checks passed")

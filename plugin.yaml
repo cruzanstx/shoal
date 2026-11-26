@@ -1,0 +1,39 @@
+name: hermes-swarm
+label: Hermes Swarm
+version: 0.2.0
+author: Oxseg
+description: >
+  The Antigravity /swarm coordination protocol as a Hermes plugin: an
+  append-only board with per-member cursors, park/wake scheduling, channels and
+  a narrator. Workers are started only when a post addresses them. Ships a tmux
+  backend so each worker keeps a persistent pane a human can attach to, a
+  single board view (swarm_status) instead of hunting through sessions, and one
+  board per conversation so a Discord thread, a CLI session and a cron job never
+  share a board.
+provides_tools:
+  - swarm_status
+  - swarm_read
+  - swarm_post
+  - swarm_tick
+  - swarm_capture
+  - swarm_review
+  - swarm_board_pane
+  - swarm_add
+  - swarm_reconcile
+  - swarm_boards
+  - swarm_init
+  - swarm_use
+provides_commands:
+  - swarm
+provides_cli_commands:
+  - swarm
+requires_hermes: ">=0.21.5"
+optional_env:
+  - name: HERMES_SWARM_ROOT
+    description: "Pin one swarm board for the whole profile (disables per-session boards)"
+    prompt: "Swarm board root"
+    password: false
+  - name: HERMES_SWARM_HOME
+    description: "Where boards live (default ~/.hermes/swarm)"
+    prompt: "Swarm home directory"
+    password: false

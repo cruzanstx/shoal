@@ -18,7 +18,7 @@ import subprocess
 import sys
 import time
 
-from . import boards, boost, engine, scoping, security_routing, teamwork
+from . import boards, boost, dashboard, engine, scoping, security_routing, teamwork
 
 TOOLSET = "swarm"
 
@@ -547,6 +547,24 @@ SWARM_USE = {
         "properties": {
             "key": {"type": "string", "description": (
                 "Board key (directory name) or absolute root path; empty string unbinds")},
+        },
+    },
+}
+
+SWARM_UI = {
+    "name": "swarm_ui",
+    "description": (
+        "Start, stop, or inspect the live local HTTP + SSE dashboard for visualizing "
+        "all swarm, teamwork, and boost boards (default http://127.0.0.1:8765)."
+    ),
+    "parameters": {
+        "type": "object",
+        "properties": {
+            "action": {"type": "string", "enum": ["start", "stop", "status"],
+                       "description": "Lifecycle action (default: start)"},
+            "port": {"type": "integer", "description": "Port to bind (default: 8765)"},
+            "host": {"type": "string", "description": "Host interface to bind (default: 127.0.0.1)"},
+            "root": {"type": "string", "description": "Optional extra board root path to pin in the dashboard"},
         },
     },
 }
@@ -1145,6 +1163,28 @@ def handle_use(args: dict, **kw) -> str:
     return json.dumps({"bound": True, "root": root, "key": os.path.basename(root)}, indent=2)
 
 
+def handle_ui(args: dict, **kw) -> str:
+    action = (args.get("action") or "start").strip().lower()
+    host = (args.get("host") or dashboard.DEFAULT_HOST).strip() or dashboard.DEFAULT_HOST
+    raw_port = args.get("port")
+    root = (args.get("root") or "").strip()
+    try:
+        if action == "status":
+            return json.dumps(dashboard.server_status(), indent=2)
+        if action == "stop":
+            return json.dumps(dashboard.stop_server(), indent=2)
+        if action == "start":
+            port = dashboard.DEFAULT_PORT if raw_port is None else int(raw_port)
+            extra_roots = [root] if root else None
+            return json.dumps(
+                dashboard.start_server(host=host, port=port, extra_roots=extra_roots),
+                indent=2,
+            )
+        return _err(f"unknown swarm_ui action {action!r}; use start, stop, or status")
+    except (ValueError, RuntimeError, OSError, SystemExit) as exc:
+        return _err(exc)
+
+
 TOOLS = [
     (SWARM_STATUS, handle_status),
     (SWARM_READ, handle_read),
@@ -1164,6 +1204,7 @@ TOOLS = [
     (SWARM_MODEL, handle_model),
     (SWARM_TITLE, handle_title),
     (SWARM_JOIN, handle_join),
+    (SWARM_UI, handle_ui),
     (TEAMWORK_INIT, handle_teamwork_init),
     (TEAMWORK_STATUS, handle_teamwork_status),
     (TEAMWORK_MILESTONE, handle_teamwork_milestone),

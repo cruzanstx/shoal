@@ -59,6 +59,21 @@ def abi_version() -> int:
     return 0 if v < 0 else v
 
 
+class RulesetAttr(ctypes.Structure):
+    _fields_ = [("handled_access_fs", ctypes.c_uint64)]
+
+
+class PathBeneath(ctypes.Structure):
+    # Linux struct landlock_path_beneath_attr is __attribute__((packed)) (12 bytes:
+    # u64 allowed_access + s32 parent_fd). Setting _layout_ = "ms" explicitly avoids
+    # Python 3.14's DeprecationWarning on _pack_ while preserving the exact 12-byte
+    # packed layout on Python 3.10-3.14+ (x86_64/aarch64).
+    _layout_ = "ms"
+    _pack_ = 1
+    _fields_ = [("allowed_access", ctypes.c_uint64),
+                ("parent_fd", ctypes.c_int32)]
+
+
 def main(argv: list[str]) -> int:
     if len(argv) < 3 or "--" not in argv:
         sys.exit("usage: landlock_ro.py <writable-root> -- <command...>")
@@ -82,14 +97,6 @@ def main(argv: list[str]) -> int:
 
     # The ruleset handles all write-ish rights; we then grant them beneath exactly
     # the given paths. Anything outside is write-denied by the kernel.
-    class RulesetAttr(ctypes.Structure):
-        _fields_ = [("handled_access_fs", ctypes.c_uint64)]
-
-    class PathBeneath(ctypes.Structure):
-        _pack_ = 1
-        _fields_ = [("allowed_access", ctypes.c_uint64),
-                    ("parent_fd", ctypes.c_int32)]
-
     attr = RulesetAttr(handled_access_fs=handled)
     rs = _check(libc.syscall(SYS_CREATE, ctypes.byref(attr),
                              ctypes.sizeof(attr), 0), "create_ruleset")

@@ -268,7 +268,7 @@ class BoostRunner:
 
         self.board.post(
             "coordinator",
-            f"@{breaker} try to break candidate SHA {sha_clean} from @{rrec['coder']}.",
+            f"@{breaker} try to break candidate SHA {sha_clean} from `{rrec['coder']}`.",
             channel=BOOST_CHANNEL,
         )
         return {

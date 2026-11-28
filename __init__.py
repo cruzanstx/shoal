@@ -24,7 +24,7 @@ from __future__ import annotations
 import json
 import logging
 
-from . import boards, engine, tools
+from . import boards, boost, engine, scoping, security_routing, teamwork, tools
 
 logger = logging.getLogger(__name__)
 
@@ -256,12 +256,206 @@ def _cli(args) -> int:
     return 2
 
 
+def _slash_teamwork(raw_args: str) -> str:
+    """`/teamwork ...` — milestone-gated Teamwork orchestration."""
+    try:
+        from gateway.session_context import get_session_env
+        sid = get_session_env("HERMES_SESSION_ID") or ""
+    except Exception:
+        sid = ""
+    argv = (raw_args or "").split()
+    if not argv or argv[0] in ("help", "-h", "--help"):
+        return ("/teamwork <command>\n"
+                "  status [ROOT]                           show milestones & gate verdicts\n"
+                "  init --goal G --spec S --milestones M   initialize Teamwork contract\n"
+                "  start MID [ROOT]                        start milestone with fresh @orch-mN\n"
+                "  gate MID [ROOT]                         evaluate adversarial gates\n"
+                "  complete MID --sha SHA --summary TXT    complete milestone & retire team\n"
+                "  scope start|answer|compile|lock         run Phase 1 /grill-me interview")
+    cmd, rest = argv[0], argv[1:]
+    root = _arg(rest, "--root", "")
+    try:
+        if cmd == "status":
+            if not root and rest and not rest[0].startswith("--"):
+                root = rest[0]
+            return tools.handle_teamwork_status({"root": root}, session_id=sid)
+        if cmd == "init":
+            goal = _arg(rest, "--goal", "")
+            spec = _arg(rest, "--spec", "") or goal
+            raw_ms = _arg(rest, "--milestones", "Milestone 1 | Meets spec")
+            milestones = scoping.parse_milestones_text(raw_ms)
+            return tools.handle_teamwork_init(
+                {"root": root, "goal": goal, "spec": spec, "milestones": milestones,
+                 "repo": _arg(rest, "--repo", "")},
+                session_id=sid,
+            )
+        if cmd == "start":
+            mid = rest[0] if rest and not rest[0].startswith("--") else _arg(rest, "--milestone", "")
+            if not root and len(rest) > 1 and not rest[1].startswith("--"):
+                root = rest[1]
+            return tools.handle_teamwork_milestone(
+                {"root": root, "action": "start", "milestone_id": mid},
+                session_id=sid,
+            )
+        if cmd == "gate":
+            mid = rest[0] if rest and not rest[0].startswith("--") else _arg(rest, "--milestone", "")
+            if not root and len(rest) > 1 and not rest[1].startswith("--"):
+                root = rest[1]
+            return tools.handle_teamwork_gate(
+                {"root": root, "action": "evaluate", "milestone_id": mid,
+                 "sha": _arg(rest, "--sha", "")},
+                session_id=sid,
+            )
+        if cmd == "complete":
+            mid = rest[0] if rest and not rest[0].startswith("--") else _arg(rest, "--milestone", "")
+            return tools.handle_teamwork_milestone(
+                {"root": root, "action": "complete", "milestone_id": mid,
+                 "current_sha": _arg(rest, "--sha", ""),
+                 "summary": _arg(rest, "--summary", "Completed milestone.")},
+                session_id=sid,
+            )
+        if cmd == "scope":
+            action = rest[0] if rest else "start"
+            return tools.handle_scope_interview(
+                {"root": root, "action": action,
+                 "goal": _arg(rest, "--goal", ""),
+                 "key": _arg(rest, "--key", ""),
+                 "value": _arg(rest, "--value", ""),
+                 "repo": _arg(rest, "--repo", "")},
+                session_id=sid,
+            )
+        return f"unknown /teamwork command {cmd!r}; try /teamwork help"
+    except (IndexError, ValueError, SystemExit) as exc:
+        return f"/teamwork {cmd} failed: {exc}"
+
+
+def _cli_teamwork_setup(p) -> None:
+    p.add_argument("--root", default="")
+    p.add_argument("sub", nargs="?", default="status",
+                   choices=["status", "init", "start", "gate", "complete", "scope"])
+    p.add_argument("--goal", default="")
+    p.add_argument("--spec", default="")
+    p.add_argument("--milestones", default="")
+    p.add_argument("--milestone", default="")
+    p.add_argument("--repo", default="")
+    p.add_argument("--sha", default="")
+    p.add_argument("--summary", default="")
+    p.add_argument("--action", default="start")
+    p.add_argument("--key", default="")
+    p.add_argument("--value", default="")
+    p.add_argument("--force-kill", action="store_true")
+
+
+def _cli_teamwork(args) -> int:
+    sub = args.sub
+    if sub == "status":
+        print(tools.handle_teamwork_status({"root": args.root})); return 0
+    if sub == "init":
+        ms = scoping.parse_milestones_text(args.milestones or "Milestone 1 | Meets spec")
+        print(tools.handle_teamwork_init(
+            {"root": args.root, "goal": args.goal, "spec": args.spec or args.goal,
+             "milestones": ms, "repo": args.repo}))
+        return 0
+    if sub == "start":
+        print(tools.handle_teamwork_milestone(
+            {"root": args.root, "action": "start", "milestone_id": args.milestone}))
+        return 0
+    if sub == "gate":
+        print(tools.handle_teamwork_gate(
+            {"root": args.root, "action": "evaluate", "milestone_id": args.milestone,
+             "sha": args.sha}))
+        return 0
+    if sub == "complete":
+        print(tools.handle_teamwork_milestone(
+            {"root": args.root, "action": "complete", "milestone_id": args.milestone,
+             "current_sha": args.sha, "summary": args.summary, "force_kill": args.force_kill}))
+        return 0
+    if sub == "scope":
+        print(tools.handle_scope_interview(
+            {"root": args.root, "action": args.action, "goal": args.goal,
+             "key": args.key, "value": args.value, "repo": args.repo}))
+        return 0
+    return 2
+
+
+def _slash_boost(raw_args: str) -> str:
+    """`/boost ...` — iterative DeepCoder -> Breaker pipeline."""
+    try:
+        from gateway.session_context import get_session_env
+        sid = get_session_env("HERMES_SESSION_ID") or ""
+    except Exception:
+        sid = ""
+    argv = (raw_args or "").split()
+    if not argv or argv[0] in ("help", "-h", "--help"):
+        return ("/boost <command>\n"
+                "  start RUN_ID --problem TEXT [--max-rounds N]\n"
+                "  submit RUN_ID --sha SHA [--summary TEXT]\n"
+                "  break RUN_ID --verdict unbroken|broken --sha SHA [--report TEXT]\n"
+                "  status RUN_ID")
+    cmd, rest = argv[0], argv[1:]
+    run_id = rest[0] if rest and not rest[0].startswith("--") else _arg(rest, "--run-id", "")
+    root = _arg(rest, "--root", "")
+    try:
+        if cmd in ("start", "submit", "break", "status"):
+            return tools.handle_boost_run(
+                {"root": root, "action": cmd, "run_id": run_id,
+                 "problem": _arg(rest, "--problem", ""),
+                 "test_cmd": _arg(rest, "--test-cmd", ""),
+                 "max_rounds": int(_arg(rest, "--max-rounds", "3")),
+                 "repo": _arg(rest, "--repo", ""),
+                 "sha": _arg(rest, "--sha", ""),
+                 "verdict": _arg(rest, "--verdict", ""),
+                 "summary": _arg(rest, "--summary", ""),
+                 "report": _arg(rest, "--report", "")},
+                session_id=sid,
+            )
+        return f"unknown /boost command {cmd!r}; try /boost help"
+    except (IndexError, ValueError, SystemExit) as exc:
+        return f"/boost {cmd} failed: {exc}"
+
+
+def _cli_boost_setup(p) -> None:
+    p.add_argument("--root", default="")
+    p.add_argument("sub", nargs="?", default="status",
+                   choices=["start", "submit", "break", "status"])
+    p.add_argument("--run-id", required=True)
+    p.add_argument("--problem", default="")
+    p.add_argument("--test-cmd", default="")
+    p.add_argument("--max-rounds", type=int, default=3)
+    p.add_argument("--repo", default="")
+    p.add_argument("--sha", default="")
+    p.add_argument("--verdict", default="")
+    p.add_argument("--summary", default="")
+    p.add_argument("--report", default="")
+
+
+def _cli_boost(args) -> int:
+    print(tools.handle_boost_run({
+        "root": args.root, "action": args.sub, "run_id": args.run_id,
+        "problem": args.problem, "test_cmd": args.test_cmd,
+        "max_rounds": args.max_rounds, "repo": args.repo,
+        "sha": args.sha, "verdict": args.verdict,
+        "summary": args.summary, "report": args.report,
+    }))
+    return 0
+
+
 def register(ctx) -> None:
     tools.register_tools(ctx)
     ctx.register_command("swarm", _slash,
                          description="Swarm board: status, boards, post, tick, attach",
                          args_hint="status|boards|use|init|post|tick|capture|attach")
+    ctx.register_command("teamwork", _slash_teamwork,
+                         description="Milestone-gated Teamwork orchestration",
+                         args_hint="status|init|start|gate|complete|scope")
+    ctx.register_command("boost", _slash_boost,
+                         description="Iterative DeepCoder -> Breaker boost pipeline",
+                         args_hint="start|submit|break|status")
     ctx.register_cli_command(name="swarm", help="Hermes swarm board control",
                              setup_fn=_cli_setup, handler_fn=_cli)
-    logger.info("%s: registered %d tools, /swarm, hermes swarm",
+    ctx.register_cli_command(name="teamwork", help="Hermes Teamwork milestone orchestration",
+                             setup_fn=_cli_teamwork_setup, handler_fn=_cli_teamwork)
+    ctx.register_cli_command(name="boost", help="Hermes Boost iterative solver",
+                             setup_fn=_cli_boost_setup, handler_fn=_cli_boost)
+    logger.info("%s: registered %d tools, /swarm, /teamwork, /boost",
                 PLUGIN_NAME, len(tools.TOOLS))

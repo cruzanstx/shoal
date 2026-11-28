@@ -18,7 +18,7 @@ import subprocess
 import sys
 import time
 
-from . import boards, engine
+from . import boards, boost, engine, scoping, security_routing, teamwork
 
 TOOLSET = "swarm"
 
@@ -70,6 +70,10 @@ def _summary(b: engine.Board, source: str = "") -> dict:
             "wake_mode": m.get("wake_mode", "mentions"),
             "channels": m.get("channels") or [],
             "workspace": (m.get("workspace") or {}).get("mode", "inherit"),
+            "model": m.get("model", ""),
+            "runner": m.get("runner", ""),
+            "readonly": bool(m.get("readonly")),
+            "added_by": m.get("added_by", "coordinator"),
             "session": _session_hint(b.root, name),
             "attach": _attach_hint(b.root, name),
         })
@@ -278,10 +282,195 @@ SWARM_ADD = {
             "brief": {"type": "string", "description": "What this member owns; delivered on first wake"},
             "channels": {"type": "array", "items": {"type": "string"},
                          "description": "Channels it subscribes to (default: main only)"},
-            "role": {"type": "string", "enum": ["worker", "monitor", "narrator"]},
+            "role": {"type": "string", "enum": [
+                "worker", "monitor", "narrator", "sentinel", "orchestrator",
+                "explorer", "critic", "challenger", "auditor", "success-auditor",
+            ]},
+            "parent": {"type": "string", "description": "Who added this member (default: coordinator)"},
+            "workspace": {"type": "string", "enum": ["inherit", "share", "branch"]},
+            "repo": {"type": "string", "description": "Git repo path (required for share/branch)"},
+            "base": {"type": "string", "description": "Base git ref (default: HEAD)"},
+            "model": {"type": "string", "description": "Model identifier for this member"},
+            "runner": {"type": "string", "description": "Runner/provider identifier for this member"},
+            "readonly": {"type": "boolean", "description": "Enforce Landlock read-only sandbox"},
+            "writable_roots": {"type": "array", "items": {"type": "string"},
+                               "description": "Additional writable paths under Landlock"},
             "root": {"type": "string"},
         },
         "required": ["name", "brief"],
+    },
+}
+
+SWARM_KILL = {
+    "name": "swarm_kill",
+    "description": "Kill a member (or all members matching a prefix). Enforces added_by scoping.",
+    "parameters": {
+        "type": "object",
+        "properties": {
+            "name": {"type": "string", "description": "Exact member name"},
+            "prefix": {"type": "string", "description": "Kill all live members with this prefix"},
+            "by": {"type": "string", "description": "Caller name for added_by scoping (default: coordinator)"},
+            "force": {"type": "boolean", "description": "Discard unlanded commits if true"},
+            "root": {"type": "string"},
+        },
+    },
+}
+
+SWARM_LAND = {
+    "name": "swarm_land",
+    "description": "Merge or cherry-pick a worker's isolated git workspace branch into the main repo.",
+    "parameters": {
+        "type": "object",
+        "properties": {
+            "name": {"type": "string", "description": "Worker name"},
+            "strategy": {"type": "string", "enum": ["merge", "cherry-pick"]},
+            "root": {"type": "string"},
+        },
+        "required": ["name"],
+    },
+}
+
+SWARM_CHANNEL = {
+    "name": "swarm_channel",
+    "description": "Manage board channels: create, list, archive, subscribe, unsubscribe.",
+    "parameters": {
+        "type": "object",
+        "properties": {
+            "op": {"type": "string", "enum": ["create", "list", "archive", "subscribe", "unsubscribe"]},
+            "channel": {"type": "string"},
+            "topic": {"type": "string"},
+            "name": {"type": "string", "description": "Member name (for subscribe/unsubscribe)"},
+            "root": {"type": "string"},
+        },
+        "required": ["op"],
+    },
+}
+
+SWARM_MODEL = {
+    "name": "swarm_model",
+    "description": "Switch the stored model and/or runner on a parked member.",
+    "parameters": {
+        "type": "object",
+        "properties": {
+            "name": {"type": "string"},
+            "model": {"type": "string"},
+            "runner": {"type": "string"},
+            "root": {"type": "string"},
+        },
+        "required": ["name"],
+    },
+}
+
+TEAMWORK_INIT = {
+    "name": "teamwork_init",
+    "description": "Initialize a Teamwork board with locked spec.md, integrity.json, milestones, and @sentinel.",
+    "parameters": {
+        "type": "object",
+        "properties": {
+            "goal": {"type": "string"},
+            "spec": {"type": "string"},
+            "milestones": {
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "id": {"type": "string"},
+                        "title": {"type": "string"},
+                        "acceptance": {"type": "string"},
+                    },
+                    "required": ["title"],
+                },
+            },
+            "integrity": {"type": "object"},
+            "repo": {"type": "string"},
+            "sentinel_model": {"type": "string"},
+            "root": {"type": "string"},
+        },
+        "required": ["goal", "spec", "milestones"],
+    },
+}
+
+TEAMWORK_STATUS = {
+    "name": "teamwork_status",
+    "description": "Show Teamwork milestones, active orchestrator, and adversarial gate verdicts.",
+    "parameters": {"type": "object", "properties": {"root": {"type": "string"}}},
+}
+
+TEAMWORK_MILESTONE = {
+    "name": "teamwork_milestone",
+    "description": "Start a milestone, group-spawn its workers + gates, or complete it after gates pass.",
+    "parameters": {
+        "type": "object",
+        "properties": {
+            "action": {"type": "string", "enum": ["start", "spawn", "complete"]},
+            "milestone_id": {"type": "string"},
+            "workers": {"type": "array", "items": {"type": "object"}},
+            "summary": {"type": "string"},
+            "current_sha": {"type": "string"},
+            "base": {"type": "string"},
+            "force_kill": {"type": "boolean"},
+            "root": {"type": "string"},
+        },
+        "required": ["action", "milestone_id"],
+    },
+}
+
+TEAMWORK_GATE = {
+    "name": "teamwork_gate",
+    "description": "Record a SHA-locked adversarial gate verdict or evaluate whether a milestone's gates pass.",
+    "parameters": {
+        "type": "object",
+        "properties": {
+            "action": {"type": "string", "enum": ["record", "evaluate"]},
+            "milestone_id": {"type": "string"},
+            "role": {"type": "string", "enum": ["critic", "challenger", "auditor", "success-auditor"]},
+            "verdict": {"type": "string", "enum": ["pass", "fail"]},
+            "sha": {"type": "string"},
+            "summary": {"type": "string"},
+            "evidence_log": {"type": "string"},
+            "root": {"type": "string"},
+        },
+        "required": ["action", "milestone_id"],
+    },
+}
+
+BOOST_RUN = {
+    "name": "boost_run",
+    "description": "Run /boost iterative DeepCoder -> Breaker pipeline (start, submit, break, status).",
+    "parameters": {
+        "type": "object",
+        "properties": {
+            "action": {"type": "string", "enum": ["start", "submit", "break", "status"]},
+            "run_id": {"type": "string"},
+            "problem": {"type": "string"},
+            "test_cmd": {"type": "string"},
+            "max_rounds": {"type": "integer"},
+            "repo": {"type": "string"},
+            "sha": {"type": "string"},
+            "verdict": {"type": "string", "enum": ["unbroken", "broken"]},
+            "summary": {"type": "string"},
+            "report": {"type": "string"},
+            "evidence_log": {"type": "string"},
+            "root": {"type": "string"},
+        },
+        "required": ["action", "run_id"],
+    },
+}
+
+SCOPE_INTERVIEW = {
+    "name": "scope_interview",
+    "description": "Run Phase 1 /grill-me scoping interview (start, answer, compile, lock).",
+    "parameters": {
+        "type": "object",
+        "properties": {
+            "action": {"type": "string", "enum": ["start", "answer", "compile", "lock"]},
+            "goal": {"type": "string"},
+            "key": {"type": "string"},
+            "value": {"type": "string"},
+            "repo": {"type": "string"},
+            "root": {"type": "string"},
+        },
+        "required": ["action"],
     },
 }
 
@@ -421,9 +610,16 @@ def handle_tick(args: dict, **kw) -> str:
         # run_worker(dry_run=True) here and so reports it, and the two paths must
         # agree (Fable r7 #2). The probe does not write a prompt or take a lock.
         problems = []
+        roster_members = b.load().get("members", {})
         for n in plan["batch"]:
+            m_meta = roster_members.get(n, {})
             try:
-                cmd.format(name=n, prompt="/dev/null", root=b.root)
+                cmd.format(
+                    name=n, prompt="/dev/null", root=b.root,
+                    model=m_meta.get("model", ""),
+                    runner=m_meta.get("runner", ""),
+                    role=m_meta.get("role", "worker"),
+                )
             except Exception as exc:                 # noqa: BLE001
                 problems.append({"member": n,
                                  "error": f"bad --cmd template: {exc}",
@@ -582,13 +778,262 @@ def handle_add(args: dict, **kw) -> str:
     if isinstance(channels, str):
         channels = [c.strip() for c in channels.split(",") if c.strip()]
     try:
-        b.add(name, brief, role=(args.get("role") or "worker"), channels=channels)
+        role = args.get("role") or "worker"
+        preset = teamwork.ROLE_PRESETS.get(role) or {}
+        readonly = bool(args["readonly"]) if "readonly" in args else bool(preset.get("readonly", False))
+        b.add(
+            name,
+            brief,
+            role=role,
+            parent=(args.get("parent") or "coordinator"),
+            workspace=(args.get("workspace") or "inherit"),
+            repo=(args.get("repo") or ""),
+            base=(args.get("base") or "HEAD"),
+            channels=channels,
+            model=(args.get("model") or ""),
+            runner=(args.get("runner") or ""),
+            readonly=readonly,
+            writable_roots=args.get("writable_roots") or None,
+        )
     except SystemExit as exc:            # engine's policy refusals are SystemExit
         return _err(exc)
     except ValueError as exc:
         return _err(exc)
     return json.dumps({"added": name, "root": b.root,
                        "members": sorted(b.load()["members"])}, indent=2)
+
+
+def _board_for_init(arg: str = "", session_id: str = "") -> engine.Board:
+    root, source = boards.resolve_root(arg, session_id)
+    if source == "default" and not boards.has_board(root):
+        raise ValueError("no session identity in this context: pass root explicitly")
+    return engine.Board(root)
+
+
+def handle_kill(args: dict, **kw) -> str:
+    sid = kw.get("session_id", "") or ""
+    name = (args.get("name") or "").strip()
+    prefix = (args.get("prefix") or "").strip()
+    by = (args.get("by") or "coordinator").strip()
+    force = bool(args.get("force"))
+    if not name and not prefix:
+        return _err("name or prefix is required")
+    try:
+        b = _board(args.get("root", ""), sid)
+        if name:
+            res = security_routing.kill_scoped(b, name, by=by, force=force)
+            return json.dumps(res, indent=2)
+        roster = b.load()["members"]
+        targets = [n for n, m in sorted(roster.items()) if not m.get("killed") and n.startswith(prefix)]
+        for t in targets:
+            security_routing.assert_can_kill(b, t, by=by)
+        results = [b.kill(t, force=force) for t in targets]
+        return json.dumps({"prefix": prefix, "killed": results}, indent=2)
+    except (ValueError, PermissionError, SystemExit) as exc:
+        return _err(exc)
+
+
+def handle_land(args: dict, **kw) -> str:
+    sid = kw.get("session_id", "") or ""
+    name = (args.get("name") or "").strip()
+    strategy = (args.get("strategy") or "merge").strip()
+    if not name:
+        return _err("name is required")
+    try:
+        b = _board(args.get("root", ""), sid)
+        return json.dumps(b.land_workspace(name, strategy=strategy), indent=2)
+    except (ValueError, SystemExit) as exc:
+        return _err(exc)
+
+
+def handle_channel(args: dict, **kw) -> str:
+    sid = kw.get("session_id", "") or ""
+    op = (args.get("op") or "").strip()
+    channel = (args.get("channel") or "").strip()
+    topic = (args.get("topic") or "").strip()
+    name = (args.get("name") or "").strip()
+    try:
+        b = _board(args.get("root", ""), sid, create=(op == "create"))
+        if op == "create":
+            if not channel:
+                return _err("channel is required for create")
+            return json.dumps(b.create_channel(channel, topic=topic), indent=2)
+        if op == "list":
+            chans = b.channels()
+            roster = b.load()["members"]
+            out = []
+            for cname, meta in sorted(chans.items()):
+                subs = sorted(n for n, m in roster.items() if cname in (m.get("channels") or []))
+                out.append({"channel": cname, "topic": meta.get("topic", ""),
+                            "archived": bool(meta.get("archived")), "subscribers": subs})
+            return json.dumps({"channels": out}, indent=2)
+        if op == "archive":
+            if not channel:
+                return _err("channel is required for archive")
+            return json.dumps(b.archive_channel(channel), indent=2)
+        if op in ("subscribe", "unsubscribe"):
+            if not name or not channel:
+                return _err(f"name and channel are required for {op}")
+            return json.dumps(b.set_channels(name, [channel], op=op), indent=2)
+        return _err(f"unknown channel op {op!r}")
+    except (ValueError, SystemExit) as exc:
+        return _err(exc)
+
+
+def handle_model(args: dict, **kw) -> str:
+    sid = kw.get("session_id", "") or ""
+    name = (args.get("name") or "").strip()
+    if not name:
+        return _err("name is required")
+    try:
+        b = _board(args.get("root", ""), sid)
+        res = security_routing.set_member_model(
+            b,
+            name,
+            model=args.get("model"),
+            runner=args.get("runner"),
+        )
+        return json.dumps(res, indent=2)
+    except (ValueError, RuntimeError, SystemExit) as exc:
+        return _err(exc)
+
+
+def handle_teamwork_init(args: dict, **kw) -> str:
+    sid = kw.get("session_id", "") or ""
+    try:
+        b = _board_for_init(args.get("root", ""), sid)
+        tw = teamwork.TeamworkBoard(b)
+        res = tw.init_teamwork(
+            goal=args.get("goal") or "",
+            spec=args.get("spec") or "",
+            milestones=args.get("milestones") or [],
+            integrity=args.get("integrity"),
+            repo=args.get("repo") or "",
+            sentinel_model=args.get("sentinel_model") or "",
+        )
+        return json.dumps(res, indent=2)
+    except (ValueError, SystemExit) as exc:
+        return _err(exc)
+
+
+def handle_teamwork_status(args: dict, **kw) -> str:
+    sid = kw.get("session_id", "") or ""
+    try:
+        b = _board(args.get("root", ""), sid)
+        return json.dumps(teamwork.TeamworkBoard(b).status(), indent=2)
+    except (ValueError, SystemExit) as exc:
+        return _err(exc)
+
+
+def handle_teamwork_milestone(args: dict, **kw) -> str:
+    sid = kw.get("session_id", "") or ""
+    action = (args.get("action") or "").strip()
+    mid = (args.get("milestone_id") or "").strip()
+    try:
+        b = _board(args.get("root", ""), sid)
+        tw = teamwork.TeamworkBoard(b)
+        if action == "start":
+            res = tw.start_milestone(mid, base=(args.get("base") or "HEAD"))
+        elif action == "spawn":
+            res = tw.spawn_milestone_team(
+                mid,
+                args.get("workers") or [],
+                base=(args.get("base") or "HEAD"),
+            )
+        elif action == "complete":
+            res = tw.complete_milestone(
+                mid,
+                args.get("summary") or "",
+                current_sha=(args.get("current_sha") or ""),
+                force_kill=bool(args.get("force_kill")),
+            )
+        else:
+            return _err(f"unknown teamwork_milestone action {action!r}")
+        return json.dumps(res, indent=2)
+    except (ValueError, SystemExit) as exc:
+        return _err(exc)
+
+
+def handle_teamwork_gate(args: dict, **kw) -> str:
+    sid = kw.get("session_id", "") or ""
+    action = (args.get("action") or "").strip()
+    mid = (args.get("milestone_id") or "").strip()
+    try:
+        b = _board(args.get("root", ""), sid)
+        tw = teamwork.TeamworkBoard(b)
+        if action == "record":
+            res = tw.record_gate_verdict(
+                mid,
+                role=(args.get("role") or ""),
+                verdict=(args.get("verdict") or ""),
+                sha=(args.get("sha") or ""),
+                summary=(args.get("summary") or ""),
+                evidence_log=(args.get("evidence_log") or ""),
+            )
+        elif action == "evaluate":
+            res = tw.evaluate_gates(mid, current_sha=(args.get("sha") or ""))
+        else:
+            return _err(f"unknown teamwork_gate action {action!r}")
+        return json.dumps(res, indent=2)
+    except (ValueError, SystemExit) as exc:
+        return _err(exc)
+
+
+def handle_boost_run(args: dict, **kw) -> str:
+    sid = kw.get("session_id", "") or ""
+    action = (args.get("action") or "").strip()
+    run_id = (args.get("run_id") or "").strip()
+    try:
+        b = _board_for_init(args.get("root", ""), sid) if action == "start" else _board(args.get("root", ""), sid)
+        br = boost.BoostRunner(b)
+        if action == "start":
+            res = br.start(
+                run_id,
+                args.get("problem") or "",
+                test_cmd=(args.get("test_cmd") or ""),
+                max_rounds=int(args.get("max_rounds") or 3),
+                repo=(args.get("repo") or ""),
+            )
+        elif action == "submit":
+            res = br.submit_attempt(run_id, args.get("sha") or "", summary=(args.get("summary") or ""))
+        elif action == "break":
+            res = br.record_break_result(
+                run_id,
+                args.get("verdict") or "",
+                args.get("sha") or "",
+                report=(args.get("report") or ""),
+                evidence_log=(args.get("evidence_log") or ""),
+            )
+        elif action == "status":
+            res = br.status(run_id)
+        else:
+            return _err(f"unknown boost_run action {action!r}")
+        return json.dumps(res, indent=2)
+    except (ValueError, SystemExit) as exc:
+        return _err(exc)
+
+
+def handle_scope_interview(args: dict, **kw) -> str:
+    sid = kw.get("session_id", "") or ""
+    action = (args.get("action") or "").strip()
+    try:
+        b = _board_for_init(args.get("root", ""), sid)
+        if action == "start":
+            os.makedirs(b.root, exist_ok=True)
+        sc = scoping.ScopingSession(b)
+        if action == "start":
+            res = sc.start(initial_goal=(args.get("goal") or ""))
+        elif action == "answer":
+            res = sc.answer(args.get("key") or "", args.get("value") or "")
+        elif action == "compile":
+            res = sc.compile_contract()
+        elif action == "lock":
+            res = sc.lock_into_teamwork(teamwork.TeamworkBoard(b), repo=(args.get("repo") or ""))
+        else:
+            return _err(f"unknown scope_interview action {action!r}")
+        return json.dumps(res, indent=2)
+    except (ValueError, SystemExit) as exc:
+        return _err(exc)
 
 
 def handle_boards(args: dict, **kw) -> str:
@@ -653,6 +1098,16 @@ TOOLS = [
     (SWARM_BOARDS, handle_boards),
     (SWARM_INIT, handle_init),
     (SWARM_USE, handle_use),
+    (SWARM_KILL, handle_kill),
+    (SWARM_LAND, handle_land),
+    (SWARM_CHANNEL, handle_channel),
+    (SWARM_MODEL, handle_model),
+    (TEAMWORK_INIT, handle_teamwork_init),
+    (TEAMWORK_STATUS, handle_teamwork_status),
+    (TEAMWORK_MILESTONE, handle_teamwork_milestone),
+    (TEAMWORK_GATE, handle_teamwork_gate),
+    (BOOST_RUN, handle_boost_run),
+    (SCOPE_INTERVIEW, handle_scope_interview),
 ]
 
 

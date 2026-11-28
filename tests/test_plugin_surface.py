@@ -85,15 +85,39 @@ plugin.register(ctx)
 check("all swarm tools registered", sorted(t["name"] for t in ctx.tools),
       ["boost_run", "scope_interview", "swarm_add", "swarm_board_pane",
        "swarm_boards", "swarm_capture", "swarm_channel", "swarm_init",
-       "swarm_kill", "swarm_land", "swarm_model", "swarm_post", "swarm_read",
-       "swarm_reconcile", "swarm_review", "swarm_status", "swarm_tick",
-       "swarm_use", "teamwork_gate", "teamwork_init", "teamwork_milestone",
-       "teamwork_status"])
+       "swarm_join", "swarm_kill", "swarm_land", "swarm_model", "swarm_post",
+       "swarm_read", "swarm_reconcile", "swarm_review", "swarm_status",
+       "swarm_tick", "swarm_title", "swarm_use", "teamwork_gate",
+       "teamwork_init", "teamwork_milestone", "teamwork_status"])
+check("exactly 24 tools registered", len(ctx.tools), 24)
 check("one toolset", {t["toolset"] for t in ctx.tools}, {"swarm"})
 check("/swarm, /teamwork, /boost registered",
       [c["name"] for c in ctx.commands], ["swarm", "teamwork", "boost"])
 check("hermes swarm, teamwork, boost registered",
       [c["name"] for c in ctx.cli], ["swarm", "teamwork", "boost"])
+
+# Verify plugin.yaml lists match register(ctx) 100%
+_yaml_lists = {}
+_cur_key = None
+with open(os.path.join(PKG, "plugin.yaml")) as _yf:
+    for _line in _yf:
+        _s = _line.rstrip("\n")
+        if _s.startswith(("provides_tools:", "provides_commands:", "provides_cli_commands:")):
+            _cur_key = _s.split(":", 1)[0]
+            _yaml_lists[_cur_key] = []
+        elif _cur_key and _s.startswith("  - "):
+            _yaml_lists[_cur_key].append(_s[4:].strip())
+        elif _s and not _s.startswith(" "):
+            _cur_key = None
+check("plugin.yaml provides_tools matches register(ctx)",
+      sorted(_yaml_lists.get("provides_tools", [])),
+      sorted(t["name"] for t in ctx.tools))
+check("plugin.yaml provides_commands matches register(ctx)",
+      sorted(_yaml_lists.get("provides_commands", [])),
+      sorted(c["name"] for c in ctx.commands))
+check("plugin.yaml provides_cli_commands matches register(ctx)",
+      sorted(_yaml_lists.get("provides_cli_commands", [])),
+      sorted(c["name"] for c in ctx.cli))
 check("every tool has a schema name matching its registration",
       all(t["schema"]["name"] == t["name"] for t in ctx.tools), True)
 check("every tool handler is callable", all(callable(t["handler"]) for t in ctx.tools), True)
@@ -362,6 +386,102 @@ try:
     posted = plugin._slash(f"post --text @w1 hello again")
     check("/swarm post writes to the default board or errors clearly",
           ("seq" in posted) or ("no swarm board" in posted), True)
+
+    print("plugin surface — title, join, fork, and read_board{status: true}")
+    import argparse as _ap
+    import contextlib as _cl
+    import io as _io
+
+    # swarm_title
+    titled = json.loads(tools.handle_title({"root": tmp, "title": "renamed board"}))
+    check("swarm_title updates title", titled["title"], "renamed board")
+    check("swarm_title returns root", titled["root"], b.root)
+    check("swarm_status sees updated title",
+          json.loads(tools.handle_status({"root": tmp}))["title"], "renamed board")
+    check("swarm_title rejects whitespace title",
+          "error" in json.loads(tools.handle_title({"root": tmp, "title": "   "})), True)
+
+    # swarm_join
+    joined_existing = json.loads(tools.handle_join({"root": tmp, "name": "verifier", "channel": "alpha"}))
+    check("swarm_join subscribes to existing channel", joined_existing["created"], False)
+    check("swarm_join returns updated channels", "alpha" in joined_existing["channels"], True)
+    joined_new = json.loads(tools.handle_join({
+        "root": tmp, "name": "verifier", "channel": "beta", "create": True, "topic": "Beta area",
+    }))
+    check("swarm_join creates new channel when create=True", joined_new["created"], True)
+    check("swarm_join adds newly created channel", "beta" in joined_new["channels"], True)
+    check("swarm_join refuses missing channel without create",
+          "error" in json.loads(tools.handle_join({"root": tmp, "name": "verifier", "channel": "nope"})), True)
+    check("swarm_join refuses unknown member",
+          "error" in json.loads(tools.handle_join({"root": tmp, "name": "ghost", "channel": "beta"})), True)
+
+    # swarm_add(fork=...)
+    forked = json.loads(tools.handle_add({
+        "root": tmp, "name": "w1-fork", "brief": "continue w1 work", "fork": "w1",
+    }))
+    check("swarm_add(fork=w1) creates forked member", "w1-fork" in forked["members"], True)
+    st_after_fork = json.loads(tools.handle_status({"root": tmp}))
+    st_by_name = {m["name"]: m for m in st_after_fork["members"]}
+    check("swarm_status surfaces forked_from on forked member", st_by_name["w1-fork"]["forked_from"], "w1")
+    check("swarm_status surfaces empty forked_from on unforked member", st_by_name["w1"]["forked_from"], "")
+    check("swarm_add(fork=w1) inherits source channels", "alpha" in st_by_name["w1-fork"]["channels"], True)
+    check("swarm_add(fork=w1) writes fork_context.md",
+          os.path.exists(os.path.join(b.member_dir("w1-fork"), "fork_context.md")), True)
+    cfork = json.loads(tools.handle_add({
+        "root": tmp, "name": "coord-fork", "brief": "branch from coordinator", "fork": "coordinator",
+    }))
+    check("swarm_add(fork=coordinator) succeeds", "coord-fork" in cfork["members"], True)
+    check("swarm_add(fork=unknown) errors",
+          "error" in json.loads(tools.handle_add({"root": tmp, "name": "bad-f", "brief": "x", "fork": "nobody"})),
+          True)
+
+    # swarm_read(status=True)
+    rs_all = json.loads(tools.handle_read({"root": tmp, "status": True}))
+    check("swarm_read(status=True) returns title", rs_all["title"], "renamed board")
+    check("swarm_read(status=True) includes idle summary", isinstance(rs_all.get("idle"), dict), True)
+    check("swarm_read(status=True) lists all members",
+          sorted(m["name"] for m in rs_all["members"]),
+          ["coord-fork", "verifier", "w1", "w1-fork"])
+    rs_one = json.loads(tools.handle_read({"root": tmp, "status": True, "as_agent": "w1-fork"}))
+    check("swarm_read(status=True, as_agent) filters to one member",
+          [m["name"] for m in rs_one["members"]], ["w1-fork"])
+    check("swarm_read(status=True) includes forked_from", rs_one["members"][0]["forked_from"], "w1")
+    check("swarm_read(status=True) errors on unknown as_agent",
+          "error" in json.loads(tools.handle_read({"root": tmp, "status": True, "as_agent": "nobody"})), True)
+
+    # /swarm title, /swarm join, /swarm read --status, /swarm add --fork
+    sl_title = json.loads(plugin._slash(f"title {tmp} --title slash board title"))
+    check("/swarm title updates board title", sl_title["title"], "slash board title")
+    sl_join = json.loads(plugin._slash(f"join {tmp} --name w1 --channel gamma --create --topic Gamma stream"))
+    check("/swarm join creates and joins channel", (sl_join["channel"], sl_join["created"]), ("gamma", True))
+    sl_read = json.loads(plugin._slash(f"read {tmp} --status --as w1"))
+    check("/swarm read --status returns filtered status",
+          [m["name"] for m in sl_read["members"]], ["w1"])
+    check("/swarm read --status reflects joined channel", "gamma" in sl_read["members"][0]["channels"], True)
+    sl_add = plugin._slash(f"add {tmp} --name w1-sf --brief forked via slash --fork w1")
+    check("/swarm add --fork succeeds", "added w1-sf" in sl_add, True)
+    check("/swarm add --fork records forked_from",
+          b.load()["members"]["w1-sf"].get("forked_from"), "w1")
+
+    # CLI _cli_setup / _cli for title, join, read --status, add --fork
+    def _run_cli(argv):
+        p = _ap.ArgumentParser()
+        plugin._cli_setup(p)
+        ns = p.parse_args(argv)
+        buf = _io.StringIO()
+        with _cl.redirect_stdout(buf):
+            rc = plugin._cli(ns)
+        return rc, json.loads(buf.getvalue())
+
+    rc, cli_title = _run_cli(["--root", tmp, "title", "--title", "cli board title"])
+    check("cli title succeeds", (rc, cli_title["title"]), (0, "cli board title"))
+    rc, cli_join = _run_cli(["--root", tmp, "join", "--name", "w1", "--channel", "delta", "--create", "--topic", "Delta"])
+    check("cli join creates and joins", (rc, cli_join["channel"], cli_join["created"]), (0, "delta", True))
+    rc, cli_rstat = _run_cli(["--root", tmp, "read", "--status", "--as", "w1"])
+    check("cli read --status filters member", (rc, [m["name"] for m in cli_rstat["members"]]), (0, ["w1"]))
+    rc, cli_add = _run_cli(["--root", tmp, "add", "--name", "w1-cf", "--brief", "cli fork", "--fork", "w1"])
+    check("cli add --fork succeeds", (rc, cli_add["added"]), (0, "w1-cf"))
+    check("cli add --fork records forked_from", b.load()["members"]["w1-cf"].get("forked_from"), "w1")
 
     print("plugin surface — teamwork, boost, scoping, security & Landlock RO worker")
     tw_tmp = tempfile.mkdtemp(prefix="swarm-tw-surf-")

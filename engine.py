@@ -179,6 +179,21 @@ class Board:
                 "created_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
             })
 
+    def set_title(self, title: str) -> dict:
+        """Atomically update the board title in members.json."""
+        clean = (title or "").strip()
+        if not clean:
+            raise ValueError("title must not be empty")
+        lock = self._locked()
+        try:
+            cur = self.load()
+            cur["title"] = clean
+            self._write_json(self.roster, cur)
+        finally:
+            fcntl.flock(lock.fileno(), fcntl.LOCK_UN)
+            lock.close()
+        return {"title": clean, "root": self.root}
+
     @staticmethod
     def _write_json(path: str, obj) -> None:
         tmp = path + ".tmp"
@@ -449,6 +464,27 @@ class Board:
             fcntl.flock(lock.fileno(), fcntl.LOCK_UN)
             lock.close()
 
+    def join(self, name: str, channel: str, *, create: bool = False, topic: str = "") -> dict:
+        """Join an existing member to a channel, optionally creating the channel first."""
+        name = (name or "").strip()
+        channel = (channel or "").strip()
+        if not name or not channel:
+            raise ValueError("name and channel are required")
+        roster = self.load()
+        if name not in roster["members"]:
+            raise SystemExit(f"no member {name!r}")
+        created = False
+        if create and channel not in self.channels():
+            c_res = self.create_channel(channel, topic=topic)
+            created = bool(c_res.get("created"))
+        s_res = self.set_channels(name, [channel], op="subscribe")
+        return {
+            "name": name,
+            "channel": channel,
+            "channels": s_res["channels"],
+            "created": created,
+        }
+
     # -- workspaces (agy: inherit | share | branch)
 
     def workspace_path(self, name: str) -> str:
@@ -574,11 +610,45 @@ class Board:
                 "strategy": strategy,
                 "stderr": r.stderr.strip()[:400], "stdout": r.stdout.strip()[:400]}
 
+    def _build_fork_context(self, fork: str) -> str:
+        """Build bounded context snapshot for a forked worker."""
+        if fork == "coordinator":
+            posts = self.messages()[-10:]
+            parts = ["### Recent board posts (last 10)"]
+            if posts:
+                for msg in posts:
+                    ch = msg.get("channel") or MAIN
+                    parts.append(f"#{msg['seq']} [{ch}] {msg['agent']}: {msg['text']}")
+            else:
+                parts.append("(no board posts yet)")
+            return "\n".join(parts) + "\n"
+        src_dir = self.member_dir(fork)
+        parts: list[str] = []
+        brief_path = os.path.join(src_dir, "brief.md")
+        if os.path.exists(brief_path):
+            with open(brief_path, encoding="utf-8", errors="replace") as f:
+                src_brief = f.read().strip()
+            if src_brief:
+                parts.append(f"### @{fork}'s brief\n{src_brief}")
+        log_path = os.path.join(src_dir, "turn.log")
+        if os.path.exists(log_path):
+            with open(log_path, "rb") as f:
+                f.seek(0, os.SEEK_END)
+                size = f.tell()
+                f.seek(max(0, size - 16384))
+                raw = f.read().decode("utf-8", "replace")
+            tail = raw[-4000:].strip()
+            if tail:
+                parts.append(f"### @{fork}'s recent turn log (tail)\n{tail}")
+        if not parts:
+            parts.append(f"(no prior brief or turn log found for @{fork})")
+        return "\n\n".join(parts) + "\n"
+
     def add(self, name: str, brief: str, role: str = "worker", parent: str = "coordinator",
             workspace: str = "inherit", repo: str = "", base: str = "HEAD",
             channels: list[str] | None = None, wake_mode: str = "mentions",
             model: str = "", runner: str = "", readonly: bool = False,
-            writable_roots: list[str] | None = None) -> dict:
+            writable_roots: list[str] | None = None, fork: str = "") -> dict:
         roster = self.load()
         if name in roster["members"]:
             raise SystemExit(f"member {name!r} already exists")
@@ -586,10 +656,17 @@ class Board:
             raise SystemExit(f"bad name {name!r}: lowercase letters, digits, - or _")
         if name in ("all", "coordinator"):
             raise SystemExit(f"{name!r} is reserved")
+        fork = (fork or "").strip()
+        if fork and fork != "coordinator" and fork not in roster["members"]:
+            raise SystemExit(f"cannot fork from unknown member {fork!r}")
         if name == "narrator":
             role = "narrator"   # there is exactly one, and it never does work
-        channels = [c for c in (channels or []) if c]
         known = self.channels()
+        if fork and fork != "coordinator" and channels is None:
+            src_chs = roster["members"][fork].get("channels") or []
+            channels = [ch for ch in src_chs if ch in known and not known[ch].get("archived")]
+        else:
+            channels = [c for c in (channels or []) if c]
         for ch in channels:
             if ch not in known:
                 raise SystemExit(f"no channel {ch!r}: create it first")
@@ -599,6 +676,10 @@ class Board:
         os.makedirs(d, exist_ok=True)
         with open(os.path.join(d, "brief.md"), "w") as f:
             f.write(brief.rstrip() + "\n")
+        if fork:
+            fork_ctx = self._build_fork_context(fork)
+            with open(os.path.join(d, "fork_context.md"), "w", encoding="utf-8") as f:
+                f.write(fork_ctx)
         with open(os.path.join(d, "cursor"), "w") as f:
             f.write("0\n")
         ws = {"mode": "inherit"} if workspace == "inherit" else self.make_workspace(name, workspace, repo, base)
@@ -608,6 +689,7 @@ class Board:
             "workspace": ws, "channels": channels,
             "model": model, "runner": runner, "readonly": bool(readonly),
             "writable_roots": list(writable_roots or []),
+            "forked_from": fork,
         }
         self.save(roster)
         # The brief goes on the board as an @mention: it is public by design,
@@ -828,7 +910,56 @@ class Board:
             return True
         if m.get("role") == "narrator":
             return bool(self.narrator_inbox(name))
-        return bool(self.waking_messages(name))
+        return bool(self.waking_messages(name, mutate=mutate))
+
+    def member_status(self, as_agent: str = "") -> dict:
+        """Structured, read-only per-member status (backing read_board{status: true})."""
+        agent = (as_agent or "").strip()
+        roster = self.load()
+        all_members = roster["members"]
+        if agent and agent != "coordinator":
+            if agent not in all_members:
+                raise ValueError(f"no member {agent!r}")
+            names = [agent]
+        else:
+            names = sorted(all_members)
+        head = self.head()
+        orphans = [n for n, m in all_members.items()
+                   if m.get("state") == "working" and not m.get("turn_nonce")]
+        idle = idle_breakdown(self, roster, orphans)
+        members = []
+        for name in names:
+            m = all_members[name]
+            role = m.get("role", "worker")
+            pending = len(self.narrator_inbox(name) if role == "narrator"
+                          else self.waking_messages(name, mutate=False))
+            members.append({
+                "name": name,
+                "role": role,
+                "state": m.get("state", ""),
+                "killed": bool(m.get("killed")),
+                "cursor": self.cursor(name),
+                "wake_pending": pending,
+                "brief_delivered": bool(m.get("brief_delivered")),
+                "wake_mode": m.get("wake_mode", "mentions"),
+                "channels": list(m.get("channels") or []),
+                "model": m.get("model", ""),
+                "runner": m.get("runner", ""),
+                "readonly": bool(m.get("readonly")),
+                "added_by": m.get("added_by", "coordinator"),
+                "forked_from": m.get("forked_from", ""),
+                "fail_streak": int(m.get("fail_streak") or 0),
+                "last_fail_kind": m.get("last_fail_kind", ""),
+                "retry_after": int(m.get("retry_after") or 0),
+                "workspace": (m.get("workspace") or {}).get("mode", "inherit"),
+            })
+        return {
+            "title": roster.get("title", ""),
+            "head": head,
+            "channels": sorted(self.channels()),
+            "idle": idle,
+            "members": members,
+        }
 
 
 # ---------------------------------------------------------------------- worker
@@ -985,6 +1116,19 @@ def build_prompt(board: Board, name: str, inbox: list[dict], roster: dict) -> st
         "## Your brief (everything you were told when you were added)",
         brief,
         "",
+    ]
+    fork_ctx_path = os.path.join(board.member_dir(name), "fork_context.md")
+    if os.path.exists(fork_ctx_path):
+        with open(fork_ctx_path, encoding="utf-8", errors="replace") as f:
+            fork_ctx = f.read().strip()
+        if fork_ctx:
+            fork_src = roster["members"].get(name, {}).get("forked_from") or "unknown"
+            lines += [
+                f"## Forked context (from @{fork_src})",
+                fork_ctx,
+                "",
+            ]
+    lines += [
         "## Swarm root",
         board.root,
         "Write any files you create under `<swarm root>/work/` and use absolute paths.",
@@ -1482,13 +1626,31 @@ def cmd_init(a):
     print(f"initialised {a.root}")
 
 
+def cmd_title(a):
+    try:
+        res = Board(a.root).set_title(a.title)
+    except ValueError as exc:
+        raise SystemExit(str(exc))
+    print(json.dumps(res, indent=2))
+
+
+def cmd_join(a):
+    try:
+        res = Board(a.root).join(a.name, a.channel, create=a.create, topic=a.topic)
+    except ValueError as exc:
+        raise SystemExit(str(exc))
+    print(json.dumps(res, indent=2))
+
+
 def cmd_add(a):
     b = Board(a.root)
+    chs = ([c.strip() for c in a.channels.split(",") if c.strip()]
+           if a.channels else None)
     rec = b.add(a.name, a.brief, role=a.role, parent=a.parent,
                 workspace=a.workspace, repo=a.repo, base=a.base,
-                channels=[c.strip() for c in (a.channels or "").split(",") if c.strip()],
+                channels=chs,
                 wake_mode=a.wake_mode, model=a.model, runner=a.runner,
-                readonly=a.readonly)
+                readonly=a.readonly, fork=getattr(a, "fork", ""))
     print(json.dumps(rec, indent=2))
 
 
@@ -1556,6 +1718,12 @@ def cmd_post(a):
 
 def cmd_read(a):
     b = Board(a.root)
+    if getattr(a, "status", False):
+        try:
+            print(json.dumps(b.member_status(a.agent or ""), indent=2))
+        except ValueError as exc:
+            raise SystemExit(str(exc))
+        return
     msgs = b.messages()
     views = None
     roster = b.load()["members"]
@@ -2079,6 +2247,10 @@ def main():
     sub = p.add_subparsers(dest="cmd", required=True)
 
     q = sub.add_parser("init"); q.add_argument("--root", required=True); q.add_argument("--title", default=""); q.set_defaults(fn=cmd_init)
+    q = sub.add_parser("title"); q.add_argument("--root", required=True); q.add_argument("--title", required=True); q.set_defaults(fn=cmd_title)
+    q = sub.add_parser("join"); q.add_argument("--root", required=True); q.add_argument("--name", required=True)
+    q.add_argument("--channel", required=True); q.add_argument("--create", action="store_true", help="create channel if missing")
+    q.add_argument("--topic", default="", help="topic when creating the channel"); q.set_defaults(fn=cmd_join)
     q = sub.add_parser("add"); q.add_argument("--root", required=True); q.add_argument("--name", required=True)
     q.add_argument("--brief", required=True); q.add_argument("--role", default="worker")
     q.add_argument("--parent", default="coordinator")
@@ -2093,6 +2265,8 @@ def main():
     q.add_argument("--runner", default="", help="runner/provider identifier for this worker")
     q.add_argument("--readonly", action="store_true",
                    help="enforce Landlock read-only sandbox outside member_dir")
+    q.add_argument("--fork", default="",
+                   help="fork context from 'coordinator' or an existing member")
     q.set_defaults(fn=cmd_add)
     q = sub.add_parser("kill"); q.add_argument("--root", required=True); q.add_argument("--name", required=True)
     q.add_argument("--force", action="store_true", help="discard unlanded commits"); q.set_defaults(fn=cmd_kill)
@@ -2111,6 +2285,8 @@ def main():
     q = sub.add_parser("read"); q.add_argument("--root", required=True); q.add_argument("--as", dest="agent")
     q.add_argument("--since", type=int); q.add_argument("--limit", type=int)
     q.add_argument("--channel", default="", help="read one channel; '*' reads everything")
+    q.add_argument("--status", action="store_true",
+                   help="print structured JSON member status instead of board posts")
     q.set_defaults(fn=cmd_read)
     q = sub.add_parser("status"); q.add_argument("--root", required=True); q.set_defaults(fn=cmd_status)
     q = sub.add_parser("stall", help="exit non-zero if the board cannot make progress")

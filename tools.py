@@ -74,6 +74,7 @@ def _summary(b: engine.Board, source: str = "") -> dict:
             "runner": m.get("runner", ""),
             "readonly": bool(m.get("readonly")),
             "added_by": m.get("added_by", "coordinator"),
+            "forked_from": m.get("forked_from", ""),
             "session": _session_hint(b.root, name),
             "attach": _attach_hint(b.root, name),
         })
@@ -134,7 +135,8 @@ SWARM_READ = {
     "name": "swarm_read",
     "description": (
         "Read board posts as a member would see them (its channels at each post's "
-        "sequence). Omit `as_agent` to read the whole board as the coordinator."
+        "sequence). Omit `as_agent` to read the whole board as the coordinator. "
+        "Pass `status=true` for structured per-member status (`read_board{status: true}`)."
     ),
     "parameters": {
         "type": "object",
@@ -143,6 +145,7 @@ SWARM_READ = {
             "as_agent": {"type": "string", "description": "Member name whose view to read"},
             "since": {"type": "integer", "description": "Only posts after this sequence number"},
             "limit": {"type": "integer", "description": "Keep only the last N posts"},
+            "status": {"type": "boolean", "description": "Return structured per-member status instead of posts"},
         },
     },
 }
@@ -295,6 +298,8 @@ SWARM_ADD = {
             "readonly": {"type": "boolean", "description": "Enforce Landlock read-only sandbox"},
             "writable_roots": {"type": "array", "items": {"type": "string"},
                                "description": "Additional writable paths under Landlock"},
+            "fork": {"type": "string",
+                     "description": "Fork initial context from an existing member name or 'coordinator'"},
             "root": {"type": "string"},
         },
         "required": ["name", "brief"],
@@ -358,6 +363,35 @@ SWARM_MODEL = {
             "root": {"type": "string"},
         },
         "required": ["name"],
+    },
+}
+
+SWARM_TITLE = {
+    "name": "swarm_title",
+    "description": "Set or update the title of the swarm board.",
+    "parameters": {
+        "type": "object",
+        "properties": {
+            "title": {"type": "string", "description": "New non-empty title for the board"},
+            "root": {"type": "string"},
+        },
+        "required": ["title"],
+    },
+}
+
+SWARM_JOIN = {
+    "name": "swarm_join",
+    "description": "Join an existing member to a channel, optionally creating the channel first.",
+    "parameters": {
+        "type": "object",
+        "properties": {
+            "name": {"type": "string", "description": "Existing member name"},
+            "channel": {"type": "string", "description": "Channel name to join"},
+            "create": {"type": "boolean", "description": "Create the channel first if it does not exist"},
+            "topic": {"type": "string", "description": "Channel topic when creating a new channel"},
+            "root": {"type": "string"},
+        },
+        "required": ["name", "channel"],
     },
 }
 
@@ -536,6 +570,8 @@ def handle_read(args: dict, **kw) -> str:
     limit = int(args.get("limit") or 0)
     try:
         b = _board(args.get("root", ""), kw.get("session_id", ""))
+        if args.get("status"):
+            return json.dumps(b.member_status(as_agent), indent=2)
         msgs = b.messages()
         if as_agent and as_agent != "coordinator":
             if as_agent not in b.load()["members"]:
@@ -794,6 +830,7 @@ def handle_add(args: dict, **kw) -> str:
             runner=(args.get("runner") or ""),
             readonly=readonly,
             writable_roots=args.get("writable_roots") or None,
+            fork=(args.get("fork") or ""),
         )
     except SystemExit as exc:            # engine's policy refusals are SystemExit
         return _err(exc)
@@ -895,6 +932,29 @@ def handle_model(args: dict, **kw) -> str:
         )
         return json.dumps(res, indent=2)
     except (ValueError, RuntimeError, SystemExit) as exc:
+        return _err(exc)
+
+
+def handle_title(args: dict, **kw) -> str:
+    sid = kw.get("session_id", "") or ""
+    title = args.get("title") or ""
+    try:
+        b = _board(args.get("root", ""), sid)
+        return json.dumps(b.set_title(title), indent=2)
+    except (ValueError, SystemExit) as exc:
+        return _err(exc)
+
+
+def handle_join(args: dict, **kw) -> str:
+    sid = kw.get("session_id", "") or ""
+    name = (args.get("name") or "").strip()
+    channel = (args.get("channel") or "").strip()
+    create = bool(args.get("create"))
+    topic = (args.get("topic") or "").strip()
+    try:
+        b = _board(args.get("root", ""), sid)
+        return json.dumps(b.join(name, channel, create=create, topic=topic), indent=2)
+    except (ValueError, SystemExit) as exc:
         return _err(exc)
 
 
@@ -1102,6 +1162,8 @@ TOOLS = [
     (SWARM_LAND, handle_land),
     (SWARM_CHANNEL, handle_channel),
     (SWARM_MODEL, handle_model),
+    (SWARM_TITLE, handle_title),
+    (SWARM_JOIN, handle_join),
     (TEAMWORK_INIT, handle_teamwork_init),
     (TEAMWORK_STATUS, handle_teamwork_status),
     (TEAMWORK_MILESTONE, handle_teamwork_milestone),

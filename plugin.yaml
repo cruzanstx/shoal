@@ -27,6 +27,8 @@ provides_tools:
   - swarm_land
   - swarm_channel
   - swarm_model
+  - swarm_title
+  - swarm_join
   - teamwork_init
   - teamwork_status
   - teamwork_milestone

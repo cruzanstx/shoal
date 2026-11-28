@@ -3,9 +3,15 @@
 What it adds:
 
   tools      swarm_status, swarm_read, swarm_post, swarm_tick, swarm_capture,
-             swarm_board_pane, swarm_boards, swarm_init, swarm_use
-  slash      /swarm <status|read|post|tick|attach|capture|boards|use|init|add|watch>
-  cli        hermes swarm ...            (same subcommands, argparse)
+             swarm_review, swarm_board_pane, swarm_reconcile, swarm_add,
+             swarm_boards, swarm_init, swarm_use, swarm_kill, swarm_land,
+             swarm_channel, swarm_model, swarm_title, swarm_join,
+             teamwork_init, teamwork_status, teamwork_milestone, teamwork_gate,
+             boost_run, scope_interview
+  slash      /swarm <status|read|post|tick|attach|capture|boards|use|init|title|add|join|watch>
+             /teamwork <status|init|start|gate|complete|scope>
+             /boost <start|submit|break|status>
+  cli        hermes swarm|teamwork|boost ...  (same subcommands, argparse)
 
 The protocol is unchanged from the reverse-engineered clone: an append-only
 board, per-member cursors, and "a worker is started only when a post addresses
@@ -91,6 +97,17 @@ def _has(rest: list[str], flag: str) -> bool:
     return flag in rest
 
 
+def _flag_text(rest: list[str], flag: str, default: str = "") -> str:
+    if flag not in rest:
+        return default
+    i = rest.index(flag) + 1
+    parts = []
+    while i < len(rest) and not rest[i].startswith("--"):
+        parts.append(rest[i])
+        i += 1
+    return " ".join(parts).strip()
+
+
 def _slash(raw_args: str) -> str:
     """`/swarm ...` — one line of text back to the chat."""
     try:
@@ -105,9 +122,11 @@ def _slash(raw_args: str) -> str:
                 "  boards                  every board, and which one we're on\n"
                 "  use KEY|PATH            bind this conversation to another board\n"
                 "  init [--title T]        create this conversation's board\n"
-                "  add --name N --brief TEXT [--channels a,b]\n"
+                "  title [--title T | T]   set or update the board title\n"
+                "  add --name N --brief TEXT [--channels a,b] [--fork SRC]\n"
+                "  join --name N --channel CH [--create] [--topic TEXT]\n"
                 "  post --text TEXT [--channel CH] [--as NAME]\n"
-                "  read [--as NAME] [--limit N]\n"
+                "  read [--as NAME] [--limit N] [--status]\n"
                 "  tick [--max N] [--backend tmux|process] --cmd TEMPLATE\n"
                 "  capture NAME            tail of a member's last turn\n"
                 "  attach NAME             tmux command to watch a member\n"
@@ -123,18 +142,60 @@ def _slash(raw_args: str) -> str:
             return (json.dumps(json.loads(tools.handle_use({"key": rest[0]}, session_id=sid)))
                     if rest else "usage: /swarm use KEY|PATH")
         if cmd == "init":
-            title = _arg(rest, "--title", "")
+            title = _flag_text(rest, "--title", "")
             payload = json.loads(tools.handle_init({"title": title} if title else {}, session_id=sid))
             if "error" in payload:
                 return f"swarm init failed: {payload['error']}"
             return (f"board {'ready' if payload['created'] else 'already existed'}: "
                     f"{payload['key']} → {payload['root']}")
+        if cmd == "title":
+            if _has(rest, "--title"):
+                t_root = _arg(rest, "--root", "") or ("" if rest[0].startswith("--") else rest[0])
+                title = _flag_text(rest, "--title", "")
+            elif _has(rest, "--root"):
+                t_root = _arg(rest, "--root", "")
+                idx = rest.index("--root")
+                rem = rest[:idx] + rest[idx + 2:]
+                title = " ".join(rem).strip()
+            elif rest:
+                if boards.has_board(rest[0]) and len(rest) > 1:
+                    t_root = rest[0]
+                    title = " ".join(rest[1:]).strip()
+                else:
+                    t_root = ""
+                    title = " ".join(rest).strip()
+            else:
+                t_root, title = "", ""
+            return tools.handle_title({"root": t_root, "title": title}, session_id=sid)
+        if cmd == "join":
+            j_root = _arg(rest, "--root", "")
+            name = _arg(rest, "--name", "")
+            channel = _arg(rest, "--channel", "")
+            if not j_root and rest and not rest[0].startswith("--"):
+                if name or channel or boards.has_board(rest[0]):
+                    j_root = rest[0]
+                    pos = [t for t in rest[1:] if not t.startswith("--")]
+                else:
+                    pos = [t for t in rest if not t.startswith("--")]
+                if not name and len(pos) >= 1:
+                    name = pos[0]
+                if not channel and len(pos) >= 2:
+                    channel = pos[1]
+            return tools.handle_join({
+                "root": j_root,
+                "name": name,
+                "channel": channel,
+                "create": _has(rest, "--create"),
+                "topic": _flag_text(rest, "--topic", "") if _has(rest, "--topic") else "",
+            }, session_id=sid)
         if cmd == "read":
-            args = {"root": root}
+            args = {"root": _arg(rest, "--root", "") or root}
             if _has(rest, "--as"):
                 args["as_agent"] = _arg(rest, "--as")
             if _has(rest, "--limit"):
                 args["limit"] = int(_arg(rest, "--limit", "0"))
+            if _has(rest, "--status"):
+                args["status"] = True
             return tools.handle_read(args, session_id=sid)
         if cmd == "post":
             args = {"root": root}
@@ -173,12 +234,15 @@ def _slash(raw_args: str) -> str:
                                            tail=3, once=True, session_name_hint=""))
             return ""
         if cmd == "add":
-            target = tools._root(root, sid)
+            target = tools._root(_arg(rest, "--root", "") or root, sid)
             b = engine.Board(target)
             b.init(boards.default_title(sid))
             channels = _arg(rest, "--channels", "")
-            b.add(_arg(rest, "--name"), _arg(rest, "--brief"),
-                  channels=[c.strip() for c in channels.split(",") if c.strip()] or None)
+            fork = _arg(rest, "--fork", "")
+            brief = _flag_text(rest, "--brief", "")
+            b.add(_arg(rest, "--name"), brief,
+                  channels=[c.strip() for c in channels.split(",") if c.strip()] or None,
+                  fork=fork)
             return f"added {_arg(rest, '--name')} to {target}"
         return f"unknown /swarm command {cmd!r}; try /swarm help"
     except (IndexError, ValueError, SystemExit) as exc:
@@ -190,14 +254,19 @@ def _cli_setup(p) -> None:
                    help="board path (default: this session's board, see `hermes swarm boards`)")
     p.add_argument("sub", nargs="?", default="status",
                    choices=["status", "read", "post", "tick", "capture", "attach",
-                            "init", "add", "watch", "reconcile", "boards", "use"])
+                            "init", "add", "watch", "reconcile", "boards", "use",
+                            "title", "join"])
     p.add_argument("--name")
     p.add_argument("--text")
     p.add_argument("--as", dest="as_agent", default="coordinator")
     p.add_argument("--channel", default="")
     p.add_argument("--brief")
     p.add_argument("--channels")
+    p.add_argument("--fork", default="")
     p.add_argument("--title", default="")
+    p.add_argument("--topic", default="")
+    p.add_argument("--create", action="store_true")
+    p.add_argument("--status", action="store_true")
     p.add_argument("--cmd", default="")
     p.add_argument("--max", type=int, default=1)
     p.add_argument("--backend", default="tmux", choices=["tmux", "process"])
@@ -220,7 +289,7 @@ def _cli(args) -> int:
         print(tools.handle_use({"key": args.key or args.name or ""})); return 0
     if sub == "read":
         print(tools.handle_read({"root": root, "as_agent": args.as_agent,
-                                "limit": args.limit})); return 0
+                                "limit": args.limit, "status": args.status})); return 0
     if sub == "post":
         print(tools.handle_post({"root": root, "text": args.text or "",
                                  "as_agent": args.as_agent, "channel": args.channel}))
@@ -246,11 +315,19 @@ def _cli(args) -> int:
         return 0
     if sub == "init":
         print(tools.handle_init({"root": root, "title": args.title})); return 0
+    if sub == "title":
+        print(tools.handle_title({"root": root, "title": args.title})); return 0
+    if sub == "join":
+        print(tools.handle_join({"root": root, "name": args.name or "",
+                                 "channel": args.channel or "",
+                                 "create": args.create, "topic": args.topic or ""}))
+        return 0
     if sub == "add":
         target = tools._root(root)
         b = engine.Board(target); b.init(args.title or "")
         b.add(args.name, args.brief or "",
-              channels=(args.channels or "").split(",") if args.channels else None)
+              channels=(args.channels or "").split(",") if args.channels else None,
+              fork=args.fork or "")
         print(json.dumps({"added": args.name, "root": b.root})); return 0
     print(f"unknown subcommand {sub!r}", flush=True)
     return 2
@@ -443,8 +520,8 @@ def _cli_boost(args) -> int:
 def register(ctx) -> None:
     tools.register_tools(ctx)
     ctx.register_command("swarm", _slash,
-                         description="Swarm board: status, boards, post, tick, attach",
-                         args_hint="status|boards|use|init|post|tick|capture|attach")
+                         description="Swarm board: status, boards, post, tick, attach, title, join",
+                         args_hint="status|boards|use|init|title|add|join|read|post|tick|capture|attach")
     ctx.register_command("teamwork", _slash_teamwork,
                          description="Milestone-gated Teamwork orchestration",
                          args_hint="status|init|start|gate|complete|scope")

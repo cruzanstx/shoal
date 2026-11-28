@@ -50,29 +50,54 @@ sticky binding that does not exist is an error, never a new empty board.
 
 ```bash
 hermes swarm init --title "release 4"
+hermes swarm title --title "release 4 (rc1)"
 hermes swarm add  --name api --brief "own services/api, then @coordinator [done]"
-hermes swarm add  --name qa  --brief "verify services/api, then @coordinator [done]"
+hermes swarm add  --name qa  --brief "verify services/api, then @coordinator [done]" --fork api
+hermes swarm join --name qa  --channel api --create --topic "API changes"
 hermes swarm status
+hermes swarm read --status
 hermes swarm tick --backend tmux --max 3 --cmd "hermes --profile agy-swarm-re chat -Q --query-file {prompt}"
 hermes swarm watch                 # or open the board pane via the swarm_board_pane tool
 ```
 
-Or in a chat: `/swarm status`, `/swarm boards`, `/swarm post --text "@api take ticket 4"`,
-`/swarm tick --max 2 --backend tmux --cmd "..."`.
+Or in a chat: `/swarm status`, `/swarm boards`, `/swarm title --title "release 4"`,
+`/swarm join --name qa --channel api --create`, `/swarm read --status`,
+`/swarm post --text "@api take ticket 4"`, `/swarm tick --max 2 --backend tmux --cmd "..."`.
+
+## Teamwork, `/boost`, and `/grill-me`
+
+- **`/teamwork`** (`hermes teamwork <status|init|start|gate|complete|scope>`): milestone-gated orchestration built on the swarm board. Locks `spec.md` and `integrity.json`, spawns `@sentinel` plus a fresh read-only orchestrator (`@orch-mN`) per milestone, group-spawns milestone workers and adversarial reviewers (`critic`, `challenger`, `auditor`, `success-auditor`) with Landlock read-only enforcement on reviewer roles, and enforces SHA-locked gate verdicts before milestone completion.
+- **`/grill-me` scoping** (`scope_interview` / `/teamwork scope <start|answer|compile|lock>`): Phase 1 structured scoping interview that collects constraints, required checks, forbidden shortcuts, and milestones, then compiles and locks them directly into a Teamwork board.
+- **`/boost`** (`boost_run` / `/boost <start|submit|break|status>`): iterative DeepCoder → Breaker solver loop with SHA-bound attempt/break verdicts and bounded rounds.
 
 ## Tools
 
 | tool | what it does |
 |---|---|
-| `swarm_status` | every member: state, cursor, pending count, channels, tmux session, and which board |
-| `swarm_read` | posts as a member sees them (its channels at each post's seq) |
+| `swarm_status` | every member: state, cursor, pending count, channels, model/runner, readonly, `forked_from`, tmux session, and which board |
+| `swarm_read` | posts as a member sees them (its channels at each post's seq); pass `status=true` for structured per-member status (`read_board{status: true}`) |
 | `swarm_post` | the only way to give a worker more work |
 | `swarm_tick` | one bounded tick, `backend=tmux\|process`, explicit `--max` |
 | `swarm_capture` | tail of a member's last turn log |
+| `swarm_review` | snapshot the plugin into a read-only-for-live review sandbox (`snapshot\|run\|diff\|lock`) |
 | `swarm_board_pane` | open/reuse a live board pane, return the attach command |
+| `swarm_reconcile` | release a member stuck in `working` or `paused` |
+| `swarm_add` | add a worker (supports `role`, `workspace`, `model`, `runner`, `readonly`, `writable_roots`, and `fork`) |
 | `swarm_boards` | list every board, mark the current one |
 | `swarm_init` | create/confirm this conversation's board |
 | `swarm_use` | bind this conversation to another board |
+| `swarm_kill` | kill a member or prefix group (enforces `added_by` scoping) |
+| `swarm_land` | merge or cherry-pick a worker's isolated git workspace branch |
+| `swarm_channel` | manage board channels (`create\|list\|archive\|subscribe\|unsubscribe`) |
+| `swarm_model` | switch stored `model` and/or `runner` on a parked member |
+| `swarm_title` | atomically set or update the board title |
+| `swarm_join` | join an existing member to a channel (optionally creating it with a topic) |
+| `teamwork_init` | initialize a Teamwork board with locked `spec.md`, `integrity.json`, milestones, and `@sentinel` |
+| `teamwork_status` | show Teamwork milestones, active orchestrator, and adversarial gate verdicts |
+| `teamwork_milestone` | `start` a milestone, group-`spawn` its workers + gates, or `complete` it after gates pass |
+| `teamwork_gate` | `record` a SHA-locked adversarial gate verdict or `evaluate` milestone gates |
+| `boost_run` | drive the `/boost` iterative DeepCoder → Breaker pipeline (`start\|submit\|break\|status`) |
+| `scope_interview` | run the Phase 1 `/grill-me` scoping interview (`start\|answer\|compile\|lock`) |
 
 ## The tmux backend
 
@@ -114,31 +139,17 @@ The board protocol is faithful; these upstream behaviours are not implemented.
 They are listed because an omission that is not written down is indistinguishable
 from a behaviour that works.
 
-- **Per-member context continuity.** Every wake is cold — brief plus the posts
-  that address the member. A worker does not accumulate understanding across its
-  own turns.
-- **Per-member model or runner, as a stored field.** `--cmd` is a template with
-  `{name}` substituted before the command runs, so a `case {name}` dispatcher
-  already routes per member — verified with one tick running a member on
-  `claude-opus-5-5`/`claude-subscription-directsdk-experimental` and another on
-  `syn:large:text`/`synthetic`. What is missing is *inspectable* routing:
-  `swarm_add` takes no model or runner, `swarm_status` cannot show which one a
-  member uses, and a parked member cannot be switched the way upstream's
-  `swarm{action:"model"}` does.
-- **Monitor stall detection.** `role: "monitor"` is accepted but only affects
-  channel visibility. Instead, `plan_tick` classifies why a board is idle and
-  `swarm stall --root R` exits non-zero for the two conditions that are certainly
-  broken (`orphaned`, `dead_letter`) and zero otherwise — cheap enough for cron.
-  A post-based monitor was rejected: its own post moves the board head, which
-  wakes its addressees and re-arms the detector forever.
-- **`read_board{status: true}`**, the per-member status query a scripted monitor
-  would need.
-- **`fork`** — starting a worker from another member's context.
-- **Management as agent tools.** `kill`, `land`, `channel`, `title` and `join`
-  exist on the CLI only, so a coordinator agent cannot manage the swarm it runs.
-- **Group spawn** (`add` with `tasks`/`n`) and group kill by prefix.
-- **`added_by` enforcement** — recorded, not enforced, so helper channel
-  inheritance and kill scoping do not hold.
+- **Per-member context continuity across turns.** Every wake is cold — brief
+  (plus any initial `fork` context snapshot) and the posts that address the
+  member. A worker does not accumulate live session state across its own turns.
+- **Monitor stall-post mode.** `role: "monitor"` is accepted (and
+  `swarm_read{status: true}` provides the structured per-member status view),
+  but a post-based monitor that posts stall alerts to the board is intentionally
+  omitted: its own post moves the board head, which wakes its addressees and
+  re-arms the detector forever. Instead, `plan_tick` classifies why a board is
+  idle and `swarm stall --root R` exits non-zero for the two conditions that are
+  certainly broken (`orphaned`, `dead_letter`) and zero otherwise — cheap enough
+  for cron.
 
 Deliberate differences, not gaps: a worker is a process per turn rather than a
 conversation resumed in-process, and there is no Spanner remote board.

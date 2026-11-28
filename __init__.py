@@ -5,10 +5,10 @@ What it adds:
   tools      swarm_status, swarm_read, swarm_post, swarm_tick, swarm_capture,
              swarm_review, swarm_board_pane, swarm_reconcile, swarm_add,
              swarm_boards, swarm_init, swarm_use, swarm_kill, swarm_land,
-             swarm_channel, swarm_model, swarm_title, swarm_join,
+             swarm_channel, swarm_model, swarm_title, swarm_join, swarm_ui,
              teamwork_init, teamwork_status, teamwork_milestone, teamwork_gate,
              boost_run, scope_interview
-  slash      /swarm <status|read|post|tick|attach|capture|boards|use|init|title|add|join|watch>
+  slash      /swarm <status|read|post|tick|attach|capture|boards|use|init|title|add|join|watch|ui>
              /teamwork <status|init|start|gate|complete|scope>
              /boost <start|submit|break|status>
   cli        hermes swarm|teamwork|boost ...  (same subcommands, argparse)
@@ -30,7 +30,7 @@ from __future__ import annotations
 import json
 import logging
 
-from . import boards, boost, engine, scoping, security_routing, teamwork, tools
+from . import boards, boost, dashboard, engine, scoping, security_routing, teamwork, tools
 
 logger = logging.getLogger(__name__)
 
@@ -130,7 +130,8 @@ def _slash(raw_args: str) -> str:
                 "  tick [--max N] [--backend tmux|process] --cmd TEMPLATE\n"
                 "  capture NAME            tail of a member's last turn\n"
                 "  attach NAME             tmux command to watch a member\n"
-                "  watch                   render the board once")
+                "  watch                   render the board once\n"
+                "  ui [start|stop|status] [--port N] [--host H] [--root R]")
     cmd, rest = argv[0], argv[1:]
     root = "" if (rest and rest[0].startswith("--")) else (rest[0] if rest else "")
     try:
@@ -244,6 +245,23 @@ def _slash(raw_args: str) -> str:
                   channels=[c.strip() for c in channels.split(",") if c.strip()] or None,
                   fork=fork)
             return f"added {_arg(rest, '--name')} to {target}"
+        if cmd == "ui":
+            if _has(rest, "--stop"):
+                action = "stop"
+            elif _has(rest, "--status"):
+                action = "status"
+            elif rest and not rest[0].startswith("--"):
+                action = rest[0]
+            else:
+                action = "start"
+            ui_args = {"action": action}
+            if _has(rest, "--port"):
+                ui_args["port"] = int(_arg(rest, "--port", str(dashboard.DEFAULT_PORT)))
+            if _has(rest, "--host"):
+                ui_args["host"] = _arg(rest, "--host", dashboard.DEFAULT_HOST)
+            if _has(rest, "--root"):
+                ui_args["root"] = _arg(rest, "--root", "")
+            return tools.handle_ui(ui_args, session_id=sid)
         return f"unknown /swarm command {cmd!r}; try /swarm help"
     except (IndexError, ValueError, SystemExit) as exc:
         return f"/swarm {cmd} failed: {exc}"
@@ -255,7 +273,7 @@ def _cli_setup(p) -> None:
     p.add_argument("sub", nargs="?", default="status",
                    choices=["status", "read", "post", "tick", "capture", "attach",
                             "init", "add", "watch", "reconcile", "boards", "use",
-                            "title", "join"])
+                            "title", "join", "ui"])
     p.add_argument("--name")
     p.add_argument("--text")
     p.add_argument("--as", dest="as_agent", default="coordinator")
@@ -277,6 +295,12 @@ def _cli_setup(p) -> None:
     p.add_argument("--once", action="store_true")
     p.add_argument("--interval", type=float, default=3.0)
     p.add_argument("--key", default="", help="board key or path for `use`")
+    p.add_argument("--port", type=int, default=dashboard.DEFAULT_PORT,
+                   help="dashboard HTTP port for `ui`")
+    p.add_argument("--host", default=dashboard.DEFAULT_HOST,
+                   help="dashboard bind host for `ui`")
+    p.add_argument("--stop", action="store_true", help="stop the background dashboard (`ui`)")
+    p.add_argument("--foreground", action="store_true", help="run dashboard in foreground (`ui`)")
 
 
 def _cli(args) -> int:
@@ -329,6 +353,22 @@ def _cli(args) -> int:
               channels=(args.channels or "").split(",") if args.channels else None,
               fork=args.fork or "")
         print(json.dumps({"added": args.name, "root": b.root})); return 0
+    if sub == "ui":
+        if args.stop:
+            print(tools.handle_ui({"action": "stop"})); return 0
+        if args.status:
+            print(tools.handle_ui({"action": "status"})); return 0
+        if args.foreground:
+            extra = [root] if root else None
+            dashboard.serve_forever(host=args.host, port=args.port, extra_roots=extra)
+            return 0
+        print(tools.handle_ui({
+            "action": "start",
+            "host": args.host,
+            "port": args.port,
+            "root": root,
+        }))
+        return 0
     print(f"unknown subcommand {sub!r}", flush=True)
     return 2
 
@@ -520,8 +560,8 @@ def _cli_boost(args) -> int:
 def register(ctx) -> None:
     tools.register_tools(ctx)
     ctx.register_command("swarm", _slash,
-                         description="Swarm board: status, boards, post, tick, attach, title, join",
-                         args_hint="status|boards|use|init|title|add|join|read|post|tick|capture|attach")
+                         description="Swarm board: status, boards, post, tick, attach, title, join, ui",
+                         args_hint="status|boards|use|init|title|add|join|read|post|tick|capture|attach|ui")
     ctx.register_command("teamwork", _slash_teamwork,
                          description="Milestone-gated Teamwork orchestration",
                          args_hint="status|init|start|gate|complete|scope")

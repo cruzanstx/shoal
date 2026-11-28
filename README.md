@@ -70,6 +70,23 @@ Or in a chat: `/swarm status`, `/swarm boards`, `/swarm title --title "release 4
 - **`/grill-me` scoping** (`scope_interview` / `/teamwork scope <start|answer|compile|lock>`): Phase 1 structured scoping interview that collects constraints, required checks, forbidden shortcuts, and milestones, then compiles and locks them directly into a Teamwork board.
 - **`/boost`** (`boost_run` / `/boost <start|submit|break|status>`): iterative DeepCoder → Breaker solver loop with SHA-bound attempt/break verdicts and bounded rounds.
 
+## Live Visualizer / Dashboard
+
+Shoal includes a zero-dependency local HTTP + Server-Sent Events (SSE) dashboard (`http://127.0.0.1:8765` by default) to watch all `/swarm`, `/teamwork`, `/boost`, and `/grill-me` boards live in a browser. It surfaces board switching, member status/cursors/turn logs/briefs/fork context, Teamwork milestones & SHA-locked gate verdicts, `/boost` round timelines, and an inline board feed with quick actions (`post`, `reconcile`, `model`).
+
+```bash
+hermes swarm ui                             # start detached at http://127.0.0.1:8765
+hermes swarm ui --port 9000 --host 127.0.0.1
+hermes swarm ui --status                    # check running PID & URL
+hermes swarm ui --stop                      # stop background dashboard
+hermes swarm ui --foreground                # run attached in the current terminal
+```
+
+In chat or from an agent:
+
+- Slash command: `/swarm ui [start|stop|status] [--port N] [--host H] [--root R]`
+- Tool: `swarm_ui` (`action`: `start|stop|status`, optional `port`, `host`, and `root` to pin an extra board)
+
 ## Tools
 
 | tool | what it does |
@@ -92,6 +109,7 @@ Or in a chat: `/swarm status`, `/swarm boards`, `/swarm title --title "release 4
 | `swarm_model` | switch stored `model` and/or `runner` on a parked member |
 | `swarm_title` | atomically set or update the board title |
 | `swarm_join` | join an existing member to a channel (optionally creating it with a topic) |
+| `swarm_ui` | `start`, `stop`, or check `status` of the live local HTTP + SSE dashboard |
 | `teamwork_init` | initialize a Teamwork board with locked `spec.md`, `integrity.json`, milestones, and `@sentinel` |
 | `teamwork_status` | show Teamwork milestones, active orchestrator, and adversarial gate verdicts |
 | `teamwork_milestone` | `start` a milestone, group-`spawn` its workers + gates, or `complete` it after gates pass |

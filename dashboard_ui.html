@@ -1,0 +1,3183 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Shoal · Hermes Swarm Visualizer</title>
+  <script>
+    (function () {
+      try {
+        var saved = localStorage.getItem("shoal-theme");
+        if (saved === "light") document.documentElement.setAttribute("data-theme", "light");
+      } catch (_) {}
+    })();
+  </script>
+  <style>
+    :root {
+      --bg: #09090b;
+      --bg-elev: #111216;
+      --bg-card: #15171d;
+      --bg-card-hover: #1b1e26;
+      --bg-subtle: #1d2029;
+      --bg-input: #0e1015;
+      --border: #252834;
+      --border-strong: #34394a;
+      --text: #f4f4f5;
+      --text-secondary: #a1a1aa;
+      --text-muted: #71717a;
+      --accent: #6366f1;
+      --accent-soft: rgba(99, 102, 241, 0.14);
+      --accent-border: rgba(99, 102, 241, 0.42);
+      --emerald: #10b981;
+      --emerald-soft: rgba(16, 185, 129, 0.14);
+      --amber: #f59e0b;
+      --amber-soft: rgba(245, 158, 11, 0.16);
+      --orange: #f97316;
+      --orange-soft: rgba(249, 115, 22, 0.15);
+      --rose: #f43f5e;
+      --rose-soft: rgba(244, 63, 94, 0.15);
+      --cyan: #06b6d4;
+      --cyan-soft: rgba(6, 182, 212, 0.14);
+      --violet: #a855f7;
+      --violet-soft: rgba(168, 85, 247, 0.15);
+      --blue: #3b82f6;
+      --blue-soft: rgba(59, 130, 246, 0.14);
+      --shadow: 0 8px 28px rgba(0, 0, 0, 0.42);
+      --radius: 10px;
+      --radius-sm: 6px;
+      --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace;
+      --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+      --header-h: 56px;
+      --inspector-w: 430px;
+    }
+
+    html[data-theme="light"] {
+      --bg: #f4f5f8;
+      --bg-elev: #ffffff;
+      --bg-card: #ffffff;
+      --bg-card-hover: #f8f9fc;
+      --bg-subtle: #eef0f6;
+      --bg-input: #f8f9fb;
+      --border: #e2e5ee;
+      --border-strong: #cbd1df;
+      --text: #111827;
+      --text-secondary: #4b5563;
+      --text-muted: #6b7280;
+      --accent: #4f46e5;
+      --accent-soft: rgba(79, 70, 229, 0.10);
+      --accent-border: rgba(79, 70, 229, 0.36);
+      --emerald: #059669;
+      --emerald-soft: rgba(5, 150, 105, 0.11);
+      --amber: #d97706;
+      --amber-soft: rgba(217, 119, 6, 0.12);
+      --orange: #ea580c;
+      --orange-soft: rgba(234, 88, 12, 0.12);
+      --rose: #e11d48;
+      --rose-soft: rgba(225, 29, 72, 0.11);
+      --cyan: #0891b2;
+      --cyan-soft: rgba(8, 145, 178, 0.11);
+      --violet: #7c3aed;
+      --violet-soft: rgba(124, 58, 237, 0.11);
+      --blue: #2563eb;
+      --blue-soft: rgba(37, 99, 235, 0.11);
+      --shadow: 0 8px 24px rgba(15, 23, 42, 0.10);
+    }
+
+    * { box-sizing: border-box; }
+
+    html, body {
+      margin: 0;
+      padding: 0;
+      height: 100%;
+      background: var(--bg);
+      color: var(--text);
+      font-family: var(--sans);
+      font-size: 13.5px;
+      line-height: 1.45;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    button, input, select, textarea {
+      font-family: inherit;
+      font-size: inherit;
+      color: inherit;
+    }
+
+    code, pre, .mono { font-family: var(--mono); }
+
+    /* Scrollbars */
+    ::-webkit-scrollbar { width: 8px; height: 8px; }
+    ::-webkit-scrollbar-track { background: transparent; }
+    ::-webkit-scrollbar-thumb {
+      background: var(--border-strong);
+      border-radius: 999px;
+      border: 2px solid transparent;
+      background-clip: content-box;
+    }
+
+    /* App Shell */
+    .app-shell {
+      display: flex;
+      flex-direction: column;
+      height: 100vh;
+      overflow: hidden;
+    }
+
+    /* Header */
+    .topbar {
+      height: var(--header-h);
+      flex: 0 0 var(--header-h);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 0 16px;
+      background: var(--bg-elev);
+      border-bottom: 1px solid var(--border);
+      z-index: 20;
+    }
+
+    .topbar-left {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      min-width: 0;
+      flex: 1;
+    }
+
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 9px;
+      flex-shrink: 0;
+      user-select: none;
+    }
+
+    .brand-icon {
+      width: 28px;
+      height: 28px;
+      border-radius: 8px;
+      background: linear-gradient(135deg, #6366f1 0%, #06b6d4 100%);
+      display: grid;
+      place-items: center;
+      color: #fff;
+      box-shadow: 0 2px 10px rgba(99, 102, 241, 0.35);
+    }
+
+    .brand-title {
+      font-weight: 700;
+      font-size: 14px;
+      letter-spacing: -0.01em;
+    }
+
+    .brand-sep { color: var(--text-muted); margin: 0 2px; }
+    .brand-sub {
+      color: var(--text-secondary);
+      font-size: 12.5px;
+      font-weight: 500;
+    }
+
+    .board-picker-wrap {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      min-width: 0;
+      flex: 1;
+      max-width: 480px;
+    }
+
+    .board-select {
+      width: 100%;
+      min-width: 180px;
+      height: 32px;
+      padding: 0 28px 0 10px;
+      border-radius: var(--radius-sm);
+      border: 1px solid var(--border-strong);
+      background: var(--bg-input);
+      color: var(--text);
+      font-size: 12.5px;
+      font-family: var(--mono);
+      outline: none;
+      cursor: pointer;
+      text-overflow: ellipsis;
+    }
+    .board-select:focus { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent-soft); }
+
+    .topbar-right {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-shrink: 0;
+    }
+
+    .pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 3px 9px;
+      border-radius: 999px;
+      font-size: 11.5px;
+      font-weight: 600;
+      border: 1px solid var(--border);
+      background: var(--bg-subtle);
+      color: var(--text-secondary);
+      white-space: nowrap;
+      line-height: 1.3;
+    }
+    .pill.mono { font-family: var(--mono); font-weight: 500; }
+
+    .sse-pill { font-size: 11.5px; }
+    .sse-pill.connected {
+      background: var(--emerald-soft);
+      border-color: rgba(16, 185, 129, 0.35);
+      color: var(--emerald);
+    }
+    .sse-pill.reconnecting {
+      background: var(--amber-soft);
+      border-color: rgba(245, 158, 11, 0.35);
+      color: var(--amber);
+    }
+    .sse-pill.offline {
+      background: var(--bg-subtle);
+      color: var(--text-muted);
+    }
+
+    .dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      display: inline-block;
+      flex-shrink: 0;
+    }
+    .dot-emerald { background: var(--emerald); }
+    .dot-amber { background: var(--amber); }
+    .dot-orange { background: var(--orange); }
+    .dot-rose { background: var(--rose); }
+    .dot-muted { background: var(--text-muted); }
+
+    @keyframes pulse-ring {
+      0% { box-shadow: 0 0 0 0 currentColor; opacity: 1; }
+      70% { box-shadow: 0 0 0 6px currentColor; opacity: 0.7; }
+      100% { box-shadow: 0 0 0 0 currentColor; opacity: 1; }
+    }
+    .pulse-emerald { color: rgba(16, 185, 129, 0.55); animation: pulse-ring 1.9s infinite; }
+    .pulse-amber { color: rgba(245, 158, 11, 0.6); animation: pulse-ring 1.35s infinite; }
+
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      height: 32px;
+      padding: 0 11px;
+      border-radius: var(--radius-sm);
+      border: 1px solid var(--border-strong);
+      background: var(--bg-card);
+      color: var(--text);
+      font-size: 12.5px;
+      font-weight: 500;
+      cursor: pointer;
+      transition: background 0.14s, border-color 0.14s, transform 0.08s;
+      white-space: nowrap;
+    }
+    .btn:hover:not(:disabled) { background: var(--bg-card-hover); border-color: var(--accent-border); }
+    .btn:active:not(:disabled) { transform: translateY(1px); }
+    .btn:disabled { opacity: 0.48; cursor: not-allowed; }
+    .btn-sm { height: 26px; padding: 0 9px; font-size: 11.5px; }
+    .btn-icon { width: 32px; padding: 0; }
+    .btn-primary {
+      background: var(--accent);
+      border-color: var(--accent);
+      color: #fff;
+    }
+    .btn-primary:hover:not(:disabled) { filter: brightness(1.08); background: var(--accent); border-color: var(--accent); }
+    .btn-warn {
+      background: var(--amber-soft);
+      border-color: rgba(245, 158, 11, 0.42);
+      color: var(--amber);
+    }
+    .btn-warn:hover:not(:disabled) { background: rgba(245, 158, 11, 0.24); }
+    .btn-ghost { background: transparent; border-color: transparent; }
+    .btn-ghost:hover:not(:disabled) { background: var(--bg-subtle); border-color: var(--border); }
+
+    @keyframes spin { to { transform: rotate(360deg); } }
+    .spinning svg { animation: spin 0.7s linear infinite; }
+
+    /* Body Layout */
+    .body-grid {
+      display: flex;
+      flex: 1;
+      min-height: 0;
+      overflow: hidden;
+      position: relative;
+    }
+
+    .main-pane {
+      flex: 1;
+      min-width: 0;
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+    }
+
+    /* Workspace Tabs */
+    .nav-bar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 0 16px;
+      background: var(--bg-elev);
+      border-bottom: 1px solid var(--border);
+      flex-shrink: 0;
+      overflow-x: auto;
+    }
+
+    .tabs {
+      display: flex;
+      align-items: center;
+      gap: 4px;
+    }
+
+    .tab-btn {
+      position: relative;
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      height: 42px;
+      padding: 0 12px;
+      border: none;
+      background: transparent;
+      color: var(--text-secondary);
+      font-size: 13px;
+      font-weight: 500;
+      cursor: pointer;
+      white-space: nowrap;
+      transition: color 0.14s;
+    }
+    .tab-btn:hover { color: var(--text); }
+    .tab-btn.active { color: var(--text); font-weight: 600; }
+    .tab-btn.active::after {
+      content: "";
+      position: absolute;
+      left: 8px;
+      right: 8px;
+      bottom: 0;
+      height: 2px;
+      border-radius: 2px 2px 0 0;
+      background: var(--accent);
+    }
+
+    .tab-count {
+      font-family: var(--mono);
+      font-size: 10.5px;
+      padding: 1px 6px;
+      border-radius: 999px;
+      background: var(--bg-subtle);
+      color: var(--text-secondary);
+      border: 1px solid var(--border);
+    }
+    .tab-count.accent { background: var(--accent-soft); color: var(--accent); border-color: var(--accent-border); }
+    .tab-count.emerald { background: var(--emerald-soft); color: var(--emerald); border-color: rgba(16, 185, 129, 0.35); }
+    .tab-count.amber { background: var(--amber-soft); color: var(--amber); border-color: rgba(245, 158, 11, 0.35); }
+
+    .nav-meta {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      font-size: 12px;
+      color: var(--text-muted);
+      flex-shrink: 0;
+    }
+
+    /* Workspace Content */
+    .workspace-scroll {
+      flex: 1;
+      overflow-y: auto;
+      padding: 16px;
+      min-height: 0;
+    }
+
+    .workspace-scroll.feed-mode {
+      padding: 0;
+      overflow: hidden;
+      display: flex;
+      flex-direction: column;
+    }
+
+    /* KPI / Summary Strip */
+    .stats-row {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
+      gap: 10px;
+      margin-bottom: 14px;
+    }
+
+    .stat-card {
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 10px 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 3px;
+    }
+    .stat-label {
+      font-size: 11px;
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+      color: var(--text-muted);
+      font-weight: 600;
+    }
+    .stat-val {
+      font-family: var(--mono);
+      font-size: 19px;
+      font-weight: 700;
+      display: flex;
+      align-items: center;
+      gap: 7px;
+    }
+    .stat-val.amber { color: var(--amber); }
+    .stat-val.emerald { color: var(--emerald); }
+    .stat-val.orange { color: var(--orange); }
+    .stat-val.cyan { color: var(--cyan); }
+
+    /* Banner strips */
+    .quick-banner {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+      padding: 10px 14px;
+      margin-bottom: 14px;
+      border-radius: var(--radius);
+      border: 1px solid var(--accent-border);
+      background: linear-gradient(90deg, var(--accent-soft), transparent 70%), var(--bg-card);
+    }
+    .quick-banner-left {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      min-width: 0;
+      flex-wrap: wrap;
+    }
+    .quick-banner-actions { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+
+    /* Toolbar */
+    .toolbar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      flex-wrap: wrap;
+      margin-bottom: 12px;
+    }
+    .toolbar-group {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-wrap: wrap;
+    }
+
+    .chip-btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      height: 27px;
+      padding: 0 10px;
+      border-radius: 999px;
+      border: 1px solid var(--border);
+      background: var(--bg-card);
+      color: var(--text-secondary);
+      font-size: 12px;
+      font-weight: 500;
+      cursor: pointer;
+      transition: all 0.12s;
+    }
+    .chip-btn:hover { border-color: var(--border-strong); color: var(--text); }
+    .chip-btn.active {
+      background: var(--accent-soft);
+      border-color: var(--accent-border);
+      color: var(--accent);
+      font-weight: 600;
+    }
+
+    /* Badges */
+    .badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      padding: 2px 7px;
+      border-radius: 5px;
+      font-size: 11px;
+      font-weight: 600;
+      font-family: var(--mono);
+      border: 1px solid var(--border);
+      background: var(--bg-subtle);
+      color: var(--text-secondary);
+      white-space: nowrap;
+      line-height: 1.35;
+    }
+    .badge-role-sentinel { background: var(--violet-soft); border-color: rgba(168, 85, 247, 0.35); color: var(--violet); }
+    .badge-role-orchestrator { background: var(--accent-soft); border-color: var(--accent-border); color: var(--accent); }
+    .badge-role-worker { background: var(--blue-soft); border-color: rgba(59, 130, 246, 0.35); color: var(--blue); }
+    .badge-role-critic, .badge-role-challenger, .badge-role-auditor, .badge-role-success-auditor {
+      background: var(--cyan-soft); border-color: rgba(6, 182, 212, 0.35); color: var(--cyan);
+    }
+    .badge-role-explorer { background: var(--emerald-soft); border-color: rgba(16, 185, 129, 0.35); color: var(--emerald); }
+    .badge-ro {
+      background: rgba(6, 182, 212, 0.13);
+      border-color: rgba(6, 182, 212, 0.42);
+      color: var(--cyan);
+    }
+    .badge-ws-share { background: var(--emerald-soft); border-color: rgba(16, 185, 129, 0.3); color: var(--emerald); }
+    .badge-ws-branch { background: var(--violet-soft); border-color: rgba(168, 85, 247, 0.3); color: var(--violet); }
+    .badge-ws-inherit { background: var(--bg-subtle); color: var(--text-muted); }
+    .badge-fork { background: var(--amber-soft); border-color: rgba(245, 158, 11, 0.35); color: var(--amber); }
+    .badge-wake { background: var(--amber-soft); border-color: rgba(245, 158, 11, 0.45); color: var(--amber); }
+    .badge-fail { background: var(--rose-soft); border-color: rgba(244, 63, 94, 0.42); color: var(--rose); }
+    .badge-pass { background: var(--emerald-soft); border-color: rgba(16, 185, 129, 0.4); color: var(--emerald); }
+    .badge-warn { background: var(--orange-soft); border-color: rgba(249, 115, 22, 0.4); color: var(--orange); }
+    .badge-info { background: var(--blue-soft); border-color: rgba(59, 130, 246, 0.35); color: var(--blue); }
+    .badge-sha {
+      font-family: var(--mono);
+      background: var(--bg-input);
+      border-color: var(--border-strong);
+      color: var(--text);
+      cursor: pointer;
+    }
+    .badge-sha:hover { border-color: var(--accent); color: var(--accent); }
+
+    /* Topology Tree */
+    .tree-root-card {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 10px 14px;
+      border-radius: var(--radius);
+      border: 1px dashed var(--border-strong);
+      background: var(--bg-elev);
+      margin-bottom: 10px;
+    }
+
+    .tree-branch {
+      position: relative;
+      margin-left: 18px;
+      padding-left: 18px;
+      border-left: 1.5px solid var(--border-strong);
+    }
+
+    .tree-node {
+      position: relative;
+      margin-bottom: 8px;
+    }
+    .tree-node::before {
+      content: "";
+      position: absolute;
+      left: -18px;
+      top: 22px;
+      width: 18px;
+      height: 1.5px;
+      background: var(--border-strong);
+    }
+
+    .tree-group-header {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding: 7px 11px;
+      border-radius: var(--radius-sm);
+      background: var(--bg-subtle);
+      border: 1px solid var(--border);
+      margin-bottom: 8px;
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+      user-select: none;
+    }
+
+    .tree-collapse-btn {
+      width: 20px;
+      height: 20px;
+      border-radius: 4px;
+      border: 1px solid var(--border);
+      background: var(--bg-subtle);
+      color: var(--text-secondary);
+      display: inline-grid;
+      place-items: center;
+      cursor: pointer;
+      flex-shrink: 0;
+      font-size: 11px;
+      padding: 0;
+    }
+    .tree-collapse-btn:hover { border-color: var(--accent); color: var(--text); }
+
+    /* Member Card */
+    .member-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(310px, 1fr));
+      gap: 10px;
+    }
+
+    .member-card {
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 11px 13px;
+      cursor: pointer;
+      transition: background 0.12s, border-color 0.12s, box-shadow 0.12s;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .member-card:hover {
+      background: var(--bg-card-hover);
+      border-color: var(--border-strong);
+    }
+    .member-card.selected {
+      border-color: var(--accent);
+      box-shadow: 0 0 0 2px var(--accent-soft);
+      background: var(--bg-card-hover);
+    }
+    .member-card.killed {
+      opacity: 0.56;
+    }
+    .member-card.killed .member-name {
+      text-decoration: line-through;
+      color: var(--text-muted);
+    }
+
+    .member-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+    .member-identity {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      min-width: 0;
+    }
+    .member-name {
+      font-family: var(--mono);
+      font-weight: 700;
+      font-size: 13px;
+      color: var(--text);
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .member-badges {
+      display: flex;
+      align-items: center;
+      gap: 5px;
+      flex-wrap: wrap;
+    }
+    .member-meta-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      flex-wrap: wrap;
+      font-size: 11.5px;
+      color: var(--text-muted);
+    }
+
+    .state-label {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      font-family: var(--mono);
+      font-size: 11px;
+      font-weight: 600;
+      text-transform: lowercase;
+    }
+    .state-working { color: var(--amber); }
+    .state-waiting { color: var(--emerald); }
+    .state-paused { color: var(--orange); }
+    .state-killed { color: var(--text-muted); }
+
+    /* Teamwork View */
+    .tw-goal-banner {
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 16px;
+      margin-bottom: 14px;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+    .tw-goal-top {
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+    }
+    .tw-goal-title {
+      font-size: 16px;
+      font-weight: 700;
+      margin: 4px 0 0 0;
+      line-height: 1.35;
+    }
+    .progress-track {
+      width: 100%;
+      height: 7px;
+      border-radius: 999px;
+      background: var(--bg-subtle);
+      overflow: hidden;
+      border: 1px solid var(--border);
+    }
+    .progress-fill {
+      height: 100%;
+      background: linear-gradient(90deg, var(--accent), var(--emerald));
+      transition: width 0.25s ease;
+    }
+
+    .final-audit-banner {
+      padding: 13px 15px;
+      border-radius: var(--radius);
+      border: 1px solid var(--border);
+      margin-bottom: 14px;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+    .final-audit-banner.pass {
+      background: var(--emerald-soft);
+      border-color: rgba(16, 185, 129, 0.45);
+    }
+    .final-audit-banner.fail {
+      background: var(--rose-soft);
+      border-color: rgba(244, 63, 94, 0.45);
+    }
+
+    .milestone-list {
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+
+    .milestone-card {
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 14px 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 11px;
+    }
+    .milestone-card.status-active, .milestone-card.status-gating {
+      border-color: var(--accent-border);
+    }
+    .milestone-card.status-passed {
+      border-color: rgba(16, 185, 129, 0.35);
+    }
+
+    .milestone-head {
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+    .milestone-title {
+      font-size: 14.5px;
+      font-weight: 700;
+      margin: 0;
+    }
+    .milestone-acc {
+      font-size: 12.5px;
+      color: var(--text-secondary);
+      margin: 2px 0 0 0;
+    }
+
+    .gate-matrix {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 8px;
+    }
+    @media (max-width: 720px) {
+      .gate-matrix { grid-template-columns: 1fr; }
+    }
+
+    .gate-cell {
+      background: var(--bg-elev);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+      padding: 9px 10px;
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+    }
+    .gate-cell.pass { border-color: rgba(16, 185, 129, 0.38); }
+    .gate-cell.fail { border-color: rgba(244, 63, 94, 0.42); }
+    .gate-cell-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+    }
+    .gate-summary {
+      font-size: 11.5px;
+      color: var(--text-secondary);
+      word-break: break-word;
+    }
+
+    .gate-reasons {
+      font-size: 11.5px;
+      color: var(--amber);
+      background: var(--amber-soft);
+      border: 1px solid rgba(245, 158, 11, 0.3);
+      border-radius: var(--radius-sm);
+      padding: 7px 10px;
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      align-items: center;
+    }
+
+    details.summary-box {
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+      background: var(--bg-elev);
+      overflow: hidden;
+    }
+    details.summary-box summary {
+      padding: 8px 11px;
+      cursor: pointer;
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--text-secondary);
+      user-select: none;
+    }
+    details.summary-box summary:hover { color: var(--text); }
+    .summary-pre {
+      margin: 0;
+      padding: 10px 12px;
+      border-top: 1px solid var(--border);
+      white-space: pre-wrap;
+      word-break: break-word;
+      font-family: var(--mono);
+      font-size: 12px;
+      color: var(--text);
+      max-height: 320px;
+      overflow-y: auto;
+    }
+
+    /* Boost View */
+    .boost-card {
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 15px 16px;
+      margin-bottom: 14px;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+    .boost-winner {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+      padding: 9px 12px;
+      border-radius: var(--radius-sm);
+      background: var(--emerald-soft);
+      border: 1px solid rgba(16, 185, 129, 0.4);
+      font-size: 12.5px;
+    }
+    .timeline {
+      position: relative;
+      padding-left: 20px;
+      border-left: 2px solid var(--border-strong);
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+    .round-card {
+      position: relative;
+      background: var(--bg-elev);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+      padding: 10px 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 7px;
+    }
+    .round-card::before {
+      content: "";
+      position: absolute;
+      left: -26px;
+      top: 14px;
+      width: 10px;
+      height: 10px;
+      border-radius: 50%;
+      background: var(--border-strong);
+      border: 2px solid var(--bg-card);
+    }
+    .round-card.unbroken::before { background: var(--emerald); }
+    .round-card.broken::before { background: var(--rose); }
+    .round-card.pending::before { background: var(--amber); }
+
+    /* Live Board Feed */
+    .feed-controls {
+      padding: 10px 16px;
+      border-bottom: 1px solid var(--border);
+      background: var(--bg-elev);
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      flex-shrink: 0;
+    }
+    .feed-controls-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+    .channel-pills {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-wrap: wrap;
+    }
+    .search-input {
+      height: 29px;
+      min-width: 210px;
+      padding: 0 10px;
+      border-radius: var(--radius-sm);
+      border: 1px solid var(--border-strong);
+      background: var(--bg-input);
+      color: var(--text);
+      font-size: 12.5px;
+      outline: none;
+    }
+    .search-input:focus { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent-soft); }
+
+    .feed-stream {
+      flex: 1;
+      overflow-y: auto;
+      padding: 12px 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      min-height: 0;
+    }
+
+    .msg-row {
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+      padding: 9px 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+    }
+    .msg-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+    .msg-meta {
+      display: flex;
+      align-items: center;
+      gap: 7px;
+      flex-wrap: wrap;
+    }
+    .msg-seq {
+      font-family: var(--mono);
+      font-size: 11px;
+      color: var(--text-muted);
+      font-weight: 600;
+    }
+    .msg-author {
+      font-family: var(--mono);
+      font-size: 12px;
+      font-weight: 700;
+      padding: 1px 7px;
+      border-radius: 5px;
+      background: var(--bg-subtle);
+      border: 1px solid var(--border);
+      color: var(--text);
+    }
+    .msg-author.clickable { cursor: pointer; }
+    .msg-author.clickable:hover { border-color: var(--accent); color: var(--accent); }
+    .msg-ch {
+      font-family: var(--mono);
+      font-size: 11px;
+      color: var(--accent);
+      background: var(--accent-soft);
+      padding: 1px 6px;
+      border-radius: 4px;
+      cursor: pointer;
+    }
+    .msg-ts {
+      font-family: var(--mono);
+      font-size: 11px;
+      color: var(--text-muted);
+    }
+    .msg-body {
+      white-space: pre-wrap;
+      word-break: break-word;
+      font-size: 13px;
+      color: var(--text);
+      line-height: 1.5;
+    }
+    .mention-tag {
+      font-family: var(--mono);
+      font-size: 12px;
+      font-weight: 600;
+      padding: 0 4px;
+      border-radius: 4px;
+      background: var(--accent-soft);
+      color: var(--accent);
+    }
+    .channel-mention-tag {
+      font-family: var(--mono);
+      font-size: 12px;
+      font-weight: 600;
+      padding: 0 4px;
+      border-radius: 4px;
+      background: var(--cyan-soft);
+      color: var(--cyan);
+    }
+
+    .post-bar {
+      padding: 10px 16px;
+      border-top: 1px solid var(--border);
+      background: var(--bg-elev);
+      display: flex;
+      flex-direction: column;
+      gap: 7px;
+      flex-shrink: 0;
+    }
+    .post-bar-top {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+    .post-bar-main {
+      display: flex;
+      align-items: stretch;
+      gap: 8px;
+    }
+    .field-input, .field-select {
+      height: 31px;
+      padding: 0 9px;
+      border-radius: var(--radius-sm);
+      border: 1px solid var(--border-strong);
+      background: var(--bg-input);
+      color: var(--text);
+      font-size: 12.5px;
+      outline: none;
+    }
+    .field-input:focus, .field-select:focus, .field-textarea:focus {
+      border-color: var(--accent);
+      box-shadow: 0 0 0 2px var(--accent-soft);
+    }
+    .field-textarea {
+      flex: 1;
+      min-height: 36px;
+      max-height: 120px;
+      padding: 7px 10px;
+      border-radius: var(--radius-sm);
+      border: 1px solid var(--border-strong);
+      background: var(--bg-input);
+      color: var(--text);
+      font-size: 13px;
+      resize: vertical;
+      outline: none;
+    }
+
+    /* Right-hand Member Inspector Drawer */
+    .inspector {
+      width: var(--inspector-w);
+      flex: 0 0 var(--inspector-w);
+      border-left: 1px solid var(--border);
+      background: var(--bg-elev);
+      display: flex;
+      flex-direction: column;
+      min-height: 0;
+      z-index: 15;
+    }
+    .inspector-backdrop {
+      display: none;
+      position: fixed;
+      inset: var(--header-h) 0 0 0;
+      background: rgba(0, 0, 0, 0.55);
+      z-index: 25;
+    }
+
+    @media (max-width: 1120px) {
+      .inspector {
+        position: fixed;
+        top: var(--header-h);
+        right: 0;
+        bottom: 0;
+        width: min(440px, 92vw);
+        transform: translateX(100%);
+        transition: transform 0.18s ease;
+        box-shadow: var(--shadow);
+        z-index: 30;
+      }
+      .inspector.open { transform: translateX(0); }
+      .inspector-backdrop.open { display: block; }
+      .brand-sub, .brand-sep { display: none; }
+    }
+
+    .inspector-empty {
+      flex: 1;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      text-align: center;
+      padding: 28px;
+      color: var(--text-muted);
+      gap: 10px;
+    }
+
+    .inspector-header {
+      padding: 14px 15px 12px 15px;
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      flex-direction: column;
+      gap: 9px;
+      flex-shrink: 0;
+    }
+    .inspector-title-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+    .inspector-name {
+      font-family: var(--mono);
+      font-size: 15px;
+      font-weight: 700;
+      word-break: break-all;
+    }
+    .inspector-close-btn { display: none; }
+    @media (max-width: 1120px) { .inspector-close-btn { display: inline-flex; } }
+
+    .inspector-kv {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 6px 10px;
+      font-size: 11.5px;
+      color: var(--text-secondary);
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+      padding: 8px 10px;
+    }
+    .kv-item { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
+    .kv-label { font-size: 10px; text-transform: uppercase; letter-spacing: 0.05em; color: var(--text-muted); }
+    .kv-val { font-family: var(--mono); font-size: 11.5px; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+    .inspector-tabs {
+      display: flex;
+      align-items: center;
+      gap: 2px;
+      padding: 0 12px;
+      border-bottom: 1px solid var(--border);
+      background: var(--bg-elev);
+      flex-shrink: 0;
+    }
+    .itab-btn {
+      position: relative;
+      height: 36px;
+      padding: 0 10px;
+      border: none;
+      background: transparent;
+      color: var(--text-secondary);
+      font-size: 12px;
+      font-weight: 500;
+      cursor: pointer;
+    }
+    .itab-btn:hover { color: var(--text); }
+    .itab-btn.active { color: var(--text); font-weight: 600; }
+    .itab-btn.active::after {
+      content: "";
+      position: absolute;
+      left: 6px; right: 6px; bottom: 0;
+      height: 2px;
+      background: var(--accent);
+      border-radius: 2px 2px 0 0;
+    }
+
+    .inspector-body {
+      flex: 1;
+      min-height: 0;
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+    }
+    .log-toolbar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 7px 12px;
+      border-bottom: 1px solid var(--border);
+      background: var(--bg-card);
+      font-size: 11.5px;
+      color: var(--text-muted);
+      flex-shrink: 0;
+    }
+    .inspector-pre {
+      flex: 1;
+      margin: 0;
+      padding: 12px 14px;
+      overflow: auto;
+      font-family: var(--mono);
+      font-size: 11.5px;
+      line-height: 1.5;
+      white-space: pre-wrap;
+      word-break: break-word;
+      background: var(--bg-input);
+      color: var(--text);
+    }
+
+    .inspector-footer {
+      border-top: 1px solid var(--border);
+      padding: 12px 14px;
+      background: var(--bg-elev);
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      flex-shrink: 0;
+    }
+    .footer-section-title {
+      font-size: 11px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+      color: var(--text-muted);
+      margin-bottom: 5px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+    .model-form {
+      display: grid;
+      grid-template-columns: 1fr 1fr auto;
+      gap: 6px;
+      align-items: center;
+    }
+    .reconcile-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      flex-wrap: wrap;
+      padding-top: 8px;
+      border-top: 1px solid var(--border);
+    }
+    .check-label {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      font-size: 11.5px;
+      color: var(--text-secondary);
+      cursor: pointer;
+      user-select: none;
+    }
+
+    /* Empty State */
+    .empty-state {
+      border: 1px dashed var(--border-strong);
+      border-radius: var(--radius);
+      padding: 36px 20px;
+      text-align: center;
+      color: var(--text-muted);
+      background: var(--bg-card);
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 8px;
+    }
+    .empty-state h3 { margin: 0; color: var(--text); font-size: 14.5px; }
+    .empty-state p { margin: 0; max-width: 460px; font-size: 12.5px; }
+
+    /* Modal */
+    .modal-backdrop {
+      position: fixed;
+      inset: 0;
+      background: rgba(0, 0, 0, 0.65);
+      display: none;
+      align-items: center;
+      justify-content: center;
+      padding: 20px;
+      z-index: 60;
+    }
+    .modal-backdrop.open { display: flex; }
+    .modal-dialog {
+      width: min(820px, 100%);
+      max-height: 85vh;
+      background: var(--bg-elev);
+      border: 1px solid var(--border-strong);
+      border-radius: 12px;
+      box-shadow: var(--shadow);
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+    }
+    .modal-header {
+      padding: 12px 16px;
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+    }
+    .modal-title {
+      font-family: var(--mono);
+      font-size: 13.5px;
+      font-weight: 700;
+      margin: 0;
+    }
+    .modal-body {
+      margin: 0;
+      padding: 14px 16px;
+      overflow: auto;
+      font-family: var(--mono);
+      font-size: 12px;
+      line-height: 1.55;
+      white-space: pre-wrap;
+      word-break: break-word;
+      background: var(--bg-input);
+      color: var(--text);
+      flex: 1;
+    }
+
+    /* Toasts */
+    .toast-stack {
+      position: fixed;
+      right: 16px;
+      bottom: 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      z-index: 80;
+      pointer-events: none;
+    }
+    .toast {
+      pointer-events: auto;
+      min-width: 220px;
+      max-width: 380px;
+      padding: 9px 13px;
+      border-radius: var(--radius-sm);
+      border: 1px solid var(--border-strong);
+      background: var(--bg-elev);
+      color: var(--text);
+      box-shadow: var(--shadow);
+      font-size: 12.5px;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+    .toast.ok { border-color: rgba(16, 185, 129, 0.5); }
+    .toast.err { border-color: rgba(244, 63, 94, 0.55); color: var(--rose); }
+
+    .clickable-pill { cursor: pointer; }
+    .clickable-pill:hover { border-color: var(--accent); color: var(--accent); }
+    .muted { color: var(--text-muted); }
+    .hidden { display: none !important; }
+  </style>
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Header Bar -->
+    <header class="topbar">
+      <div class="topbar-left">
+        <div class="brand">
+          <div class="brand-icon" aria-hidden="true">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+              <circle cx="12" cy="5" r="2.5"></circle>
+              <circle cx="5" cy="18" r="2.5"></circle>
+              <circle cx="19" cy="18" r="2.5"></circle>
+              <path d="M10.7 7.2 6.3 15.8M13.3 7.2l4.4 8.6M7.5 18h9"></path>
+            </svg>
+          </div>
+          <span class="brand-title">Shoal</span>
+          <span class="brand-sep">·</span>
+          <span class="brand-sub">Hermes Swarm Visualizer</span>
+        </div>
+
+        <div class="board-picker-wrap">
+          <select id="boardSelect" class="board-select" aria-label="Select swarm board">
+            <option value="">Loading boards...</option>
+          </select>
+        </div>
+      </div>
+
+      <div class="topbar-right">
+        <span id="ssePill" class="pill sse-pill offline" title="Server-Sent Events live stream status">
+          <span class="dot dot-muted" id="sseDot"></span>
+          <span id="sseText">Idle</span>
+        </span>
+        <span id="headPill" class="pill mono" title="Current board head sequence">#0</span>
+        <button type="button" id="refreshBtn" class="btn" title="Refresh board snapshot (R)">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M21 12a9 9 0 1 1-2.64-6.36L21 8"></path>
+            <path d="M21 3v5h-5"></path>
+          </svg>
+          <span>Refresh</span>
+        </button>
+        <button type="button" id="themeBtn" class="btn btn-icon" title="Toggle Dark / Light theme" aria-label="Toggle theme"></button>
+      </div>
+    </header>
+
+    <!-- Main Body -->
+    <div class="body-grid">
+      <main class="main-pane">
+        <!-- Workspace Tab Bar -->
+        <nav class="nav-bar" role="tablist" aria-label="Dashboard views">
+          <div class="tabs">
+            <button type="button" class="tab-btn active" data-tab="topology" role="tab" aria-selected="true">
+              <span>Topology &amp; Roster</span>
+              <span class="tab-count" id="tabCountTopology">0</span>
+            </button>
+            <button type="button" class="tab-btn" data-tab="teamwork" role="tab" aria-selected="false">
+              <span>Teamwork</span>
+              <span class="tab-count" id="tabCountTeamwork">—</span>
+            </button>
+            <button type="button" class="tab-btn" data-tab="boost" role="tab" aria-selected="false">
+              <span>Boost Runs</span>
+              <span class="tab-count" id="tabCountBoost">0</span>
+            </button>
+            <button type="button" class="tab-btn" data-tab="feed" role="tab" aria-selected="false">
+              <span>Live Board Feed</span>
+              <span class="tab-count" id="tabCountFeed">0</span>
+            </button>
+          </div>
+          <div class="nav-meta" id="navMeta"></div>
+        </nav>
+
+        <!-- Dynamic Workspace Container -->
+        <section id="workspaceScroll" class="workspace-scroll" aria-live="polite"></section>
+      </main>
+
+      <!-- Mobile backdrop -->
+      <div id="inspectorBackdrop" class="inspector-backdrop"></div>
+
+      <!-- Right-hand Member Inspector Drawer -->
+      <aside id="inspectorDrawer" class="inspector" aria-label="Member Inspector">
+        <div id="inspectorEmpty" class="inspector-empty">
+          <svg width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" style="opacity:0.55">
+            <rect x="3" y="3" width="18" height="18" rx="3"></rect>
+            <path d="M9 3v18M14 9h4M14 13h4"></path>
+          </svg>
+          <div><strong>Member Inspector</strong></div>
+          <div style="font-size:12.5px;max-width:280px">
+            Click any member in Topology, Teamwork, Boost Runs, or the Board Feed to inspect live turn logs, brief, fork context, and controls.
+          </div>
+        </div>
+
+        <div id="inspectorContent" class="hidden" style="display:flex;flex-direction:column;height:100%;min-height:0">
+          <div class="inspector-header">
+            <div class="inspector-title-row">
+              <div style="display:flex;align-items:center;gap:8px;min-width:0">
+                <span id="inspName" class="inspector-name">@member</span>
+              </div>
+              <div style="display:flex;align-items:center;gap:6px;flex-shrink:0">
+                <button type="button" id="copyAttachBtn" class="btn btn-sm hidden" title="Copy tmux attach command">
+                  <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="13" height="13" rx="2"></rect><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path></svg>
+                  <span>Copy tmux attach</span>
+                </button>
+                <button type="button" id="inspectorCloseBtn" class="btn btn-sm btn-icon inspector-close-btn" aria-label="Close inspector">✕</button>
+              </div>
+            </div>
+            <div id="inspBadges" class="member-badges"></div>
+            <div id="inspKv" class="inspector-kv"></div>
+          </div>
+
+          <div class="inspector-tabs" role="tablist">
+            <button type="button" class="itab-btn active" data-itab="log">Turn Log</button>
+            <button type="button" class="itab-btn" data-itab="brief">Brief</button>
+            <button type="button" class="itab-btn hidden" data-itab="fork" id="itabForkBtn">Fork Context</button>
+          </div>
+
+          <div class="inspector-body">
+            <div id="logToolbar" class="log-toolbar">
+              <span id="logStatusText">turn.log</span>
+              <div style="display:flex;align-items:center;gap:6px">
+                <label class="check-label" title="Keep scrolled to bottom on live updates">
+                  <input type="checkbox" id="logAutoFollow" checked /> Follow
+                </label>
+                <select id="logLinesSelect" class="field-select" style="height:24px;font-size:11px;padding:0 6px" aria-label="Log tail lines">
+                  <option value="100">100L</option>
+                  <option value="200" selected>200L</option>
+                  <option value="500">500L</option>
+                  <option value="1000">1000L</option>
+                </select>
+                <button type="button" id="logRefreshBtn" class="btn btn-sm" style="height:24px">Reload</button>
+              </div>
+            </div>
+            <pre id="inspectorPre" class="inspector-pre"></pre>
+          </div>
+
+          <div class="inspector-footer">
+            <div>
+              <div class="footer-section-title">
+                <span>Switch Model / Runner</span>
+                <span id="modelHint" class="mono" style="font-weight:500;text-transform:none"></span>
+              </div>
+              <form id="modelForm" class="model-form">
+                <input type="text" id="modelInput" class="field-input mono" placeholder="model (e.g. opus)" autocomplete="off" />
+                <input type="text" id="runnerInput" class="field-input mono" placeholder="runner (optional)" autocomplete="off" />
+                <button type="submit" id="modelSubmitBtn" class="btn btn-primary btn-sm" style="height:31px">Apply</button>
+              </form>
+            </div>
+
+            <div id="reconcileRow" class="reconcile-row hidden">
+              <div style="display:flex;align-items:center;gap:10px">
+                <label class="check-label" title="Advance member cursor when reconciling">
+                  <input type="checkbox" id="reconcileAdvance" /> advance
+                </label>
+                <label class="check-label" title="Force reconcile even if process appears busy">
+                  <input type="checkbox" id="reconcileForce" /> force
+                </label>
+              </div>
+              <button type="button" id="reconcileBtn" class="btn btn-warn btn-sm">Reconcile</button>
+            </div>
+          </div>
+        </div>
+      </aside>
+    </div>
+  </div>
+
+  <!-- Spec / Integrity Modal -->
+  <div id="modalBackdrop" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="modalTitle">
+    <div class="modal-dialog">
+      <div class="modal-header">
+        <h2 id="modalTitle" class="modal-title">Document</h2>
+        <div style="display:flex;align-items:center;gap:6px">
+          <button type="button" id="modalCopyBtn" class="btn btn-sm">Copy</button>
+          <button type="button" id="modalCloseBtn" class="btn btn-sm">Close</button>
+        </div>
+      </div>
+      <pre id="modalBody" class="modal-body"></pre>
+    </div>
+  </div>
+
+  <!-- Toast Stack -->
+  <div id="toastStack" class="toast-stack" aria-live="polite"></div>
+
+  <script>
+    (function () {
+      "use strict";
+
+      /* -------------------- State -------------------- */
+      var state = {
+        boards: [],
+        currentRoot: "",
+        snapshot: null,
+        activeTab: "topology",
+        topologyMode: "tree",     // "tree" | "grid"
+        memberFilter: "all",      // "all" | "active" | "killed"
+        collapsedNodes: new Set(),
+        openSummaries: new Set(),
+        channelFilter: "all",
+        feedSearch: "",
+        feedAutoScroll: true,
+        draftPostChannel: "",
+        draftPostAgent: "coordinator",
+        draftPostText: "",
+        selectedMember: "",
+        inspectorTab: "log",      // "log" | "brief" | "fork"
+        logLines: 200,
+        logAutoFollow: true,
+        logCache: {},             // memberName -> { exists, content, lines }
+        es: null,
+        sseState: "offline",
+        refreshTimer: null,
+        modalRawText: "",
+        lastModelSyncedMember: ""
+      };
+
+      /* -------------------- DOM refs -------------------- */
+      var $boardSelect = document.getElementById("boardSelect");
+      var $ssePill = document.getElementById("ssePill");
+      var $sseDot = document.getElementById("sseDot");
+      var $sseText = document.getElementById("sseText");
+      var $headPill = document.getElementById("headPill");
+      var $refreshBtn = document.getElementById("refreshBtn");
+      var $themeBtn = document.getElementById("themeBtn");
+      var $workspace = document.getElementById("workspaceScroll");
+      var $navMeta = document.getElementById("navMeta");
+
+      var $tabCountTopology = document.getElementById("tabCountTopology");
+      var $tabCountTeamwork = document.getElementById("tabCountTeamwork");
+      var $tabCountBoost = document.getElementById("tabCountBoost");
+      var $tabCountFeed = document.getElementById("tabCountFeed");
+
+      var $inspectorDrawer = document.getElementById("inspectorDrawer");
+      var $inspectorBackdrop = document.getElementById("inspectorBackdrop");
+      var $inspectorEmpty = document.getElementById("inspectorEmpty");
+      var $inspectorContent = document.getElementById("inspectorContent");
+      var $inspName = document.getElementById("inspName");
+      var $inspBadges = document.getElementById("inspBadges");
+      var $inspKv = document.getElementById("inspKv");
+      var $copyAttachBtn = document.getElementById("copyAttachBtn");
+      var $inspectorCloseBtn = document.getElementById("inspectorCloseBtn");
+      var $itabForkBtn = document.getElementById("itabForkBtn");
+      var $logToolbar = document.getElementById("logToolbar");
+      var $logStatusText = document.getElementById("logStatusText");
+      var $logAutoFollow = document.getElementById("logAutoFollow");
+      var $logLinesSelect = document.getElementById("logLinesSelect");
+      var $logRefreshBtn = document.getElementById("logRefreshBtn");
+      var $inspectorPre = document.getElementById("inspectorPre");
+      var $modelForm = document.getElementById("modelForm");
+      var $modelInput = document.getElementById("modelInput");
+      var $runnerInput = document.getElementById("runnerInput");
+      var $modelSubmitBtn = document.getElementById("modelSubmitBtn");
+      var $modelHint = document.getElementById("modelHint");
+      var $reconcileRow = document.getElementById("reconcileRow");
+      var $reconcileAdvance = document.getElementById("reconcileAdvance");
+      var $reconcileForce = document.getElementById("reconcileForce");
+      var $reconcileBtn = document.getElementById("reconcileBtn");
+
+      var $modalBackdrop = document.getElementById("modalBackdrop");
+      var $modalTitle = document.getElementById("modalTitle");
+      var $modalBody = document.getElementById("modalBody");
+      var $modalCopyBtn = document.getElementById("modalCopyBtn");
+      var $modalCloseBtn = document.getElementById("modalCloseBtn");
+      var $toastStack = document.getElementById("toastStack");
+
+      /* -------------------- Safe Escaping & Helpers -------------------- */
+      function esc(val) {
+        if (val === null || val === undefined) return "";
+        return String(val)
+          .replace(/&/g, "&amp;")
+          .replace(/</g, "&lt;")
+          .replace(/>/g, "&gt;")
+          .replace(/"/g, "&quot;")
+          .replace(/'/g, "&#39;");
+      }
+
+      function shortSha(sha) {
+        var s = String(sha || "").trim();
+        if (!s) return "";
+        return s.length > 10 ? s.slice(0, 10) : s;
+      }
+
+      function formatMessageHtml(text) {
+        var safe = esc(text || "");
+        // Highlight @#channel first, then @mention on already-escaped text
+        safe = safe.replace(/@#([A-Za-z0-9._-]+)/g, '<span class="channel-mention-tag">@#$1</span>');
+        safe = safe.replace(/(^|[\s(\[.,;:])@([A-Za-z0-9._-]+)/g, '$1<span class="mention-tag">@$2</span>');
+        return safe;
+      }
+
+      function roleBadgeClass(role) {
+        var r = String(role || "worker").toLowerCase();
+        var known = ["sentinel", "orchestrator", "worker", "critic", "challenger", "auditor", "success-auditor", "explorer"];
+        return known.indexOf(r) >= 0 ? "badge-role-" + r : "";
+      }
+
+      function stateInfo(member) {
+        if (member.killed || member.state === "killed") {
+          return { key: "killed", label: "killed", dot: "dot-muted", pulse: "" };
+        }
+        var st = String(member.state || "waiting").toLowerCase();
+        if (st === "working") return { key: "working", label: "working", dot: "dot-amber", pulse: "pulse-amber" };
+        if (st === "paused") return { key: "paused", label: "paused", dot: "dot-orange", pulse: "" };
+        return { key: "waiting", label: st || "waiting", dot: "dot-emerald", pulse: "" };
+      }
+
+      function lockSvg() {
+        return '<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="11" width="16" height="10" rx="2"></rect><path d="M8 11V7a4 4 0 0 1 8 0v4"></path></svg>';
+      }
+
+      function showToast(msg, kind) {
+        var el = document.createElement("div");
+        el.className = "toast " + (kind === "err" ? "err" : "ok");
+        el.textContent = msg;
+        $toastStack.appendChild(el);
+        setTimeout(function () {
+          if (el.parentNode) el.parentNode.removeChild(el);
+        }, 3200);
+      }
+
+      function copyText(text, label) {
+        if (!text) return;
+        function fallback() {
+          var ta = document.createElement("textarea");
+          ta.value = text;
+          ta.style.position = "fixed";
+          ta.style.opacity = "0";
+          document.body.appendChild(ta);
+          ta.select();
+          try {
+            document.execCommand("copy");
+            showToast(label || "Copied to clipboard", "ok");
+          } catch (_) {
+            showToast("Copy failed", "err");
+          }
+          document.body.removeChild(ta);
+        }
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          navigator.clipboard.writeText(text).then(
+            function () { showToast(label || "Copied to clipboard", "ok"); },
+            fallback
+          );
+        } else {
+          fallback();
+        }
+      }
+
+      function findMember(name) {
+        if (!state.snapshot || !state.snapshot.members) return null;
+        for (var i = 0; i < state.snapshot.members.length; i++) {
+          if (state.snapshot.members[i].name === name) return state.snapshot.members[i];
+        }
+        return null;
+      }
+
+      /* -------------------- Theme -------------------- */
+      function renderThemeIcon() {
+        var isLight = document.documentElement.getAttribute("data-theme") === "light";
+        $themeBtn.innerHTML = isLight
+          ? '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"></path></svg>'
+          : '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="5"></circle><path d="M12 1v2M12 21v2M4.22 4.22l1.42 1.42M18.36 18.36l1.42 1.42M1 12h2M21 12h2M4.22 19.78l1.42-1.42M18.36 5.64l1.42-1.42"></path></svg>';
+        $themeBtn.title = isLight ? "Switch to Dark theme" : "Switch to Light theme";
+      }
+
+      function toggleTheme() {
+        var isLight = document.documentElement.getAttribute("data-theme") === "light";
+        if (isLight) {
+          document.documentElement.removeAttribute("data-theme");
+          try { localStorage.setItem("shoal-theme", "dark"); } catch (_) {}
+        } else {
+          document.documentElement.setAttribute("data-theme", "light");
+          try { localStorage.setItem("shoal-theme", "light"); } catch (_) {}
+        }
+        renderThemeIcon();
+      }
+
+      /* -------------------- Modal -------------------- */
+      function openModal(title, content) {
+        state.modalRawText = content || "";
+        $modalTitle.textContent = title;
+        $modalBody.textContent = content || "(empty)";
+        $modalBackdrop.classList.add("open");
+      }
+
+      function closeModal() {
+        $modalBackdrop.classList.remove("open");
+      }
+
+      /* -------------------- SSE Status -------------------- */
+      function setSseStatus(status) {
+        state.sseState = status;
+        $ssePill.className = "pill sse-pill " + status;
+        if (status === "connected") {
+          $sseDot.className = "dot dot-emerald pulse-emerald";
+          $sseText.textContent = "Live";
+        } else if (status === "reconnecting") {
+          $sseDot.className = "dot dot-amber pulse-amber";
+          $sseText.textContent = "Reconnecting";
+        } else {
+          $sseDot.className = "dot dot-muted";
+          $sseText.textContent = "Idle";
+        }
+      }
+
+      /* -------------------- API Calls -------------------- */
+      function apiGet(url) {
+        return fetch(url, { cache: "no-store" }).then(function (res) {
+          return res.json().then(function (data) {
+            if (!res.ok) throw new Error(data && data.error ? data.error : "HTTP " + res.status);
+            return data;
+          });
+        });
+      }
+
+      function apiPost(url, payload) {
+        return fetch(url, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(payload)
+        }).then(function (res) {
+          return res.json().then(function (data) {
+            if (!res.ok) throw new Error(data && data.error ? data.error : "HTTP " + res.status);
+            return data;
+          });
+        });
+      }
+
+      function fetchBoards(initialLoad) {
+        return apiGet("/api/boards").then(function (data) {
+          state.boards = Array.isArray(data.boards) ? data.boards : [];
+          renderBoardSelect();
+
+          if (initialLoad) {
+            var urlParams = new URLSearchParams(window.location.search);
+            var requestedRoot = urlParams.get("root") || "";
+            var foundReq = requestedRoot && state.boards.some(function (b) { return b.root === requestedRoot; });
+            var chosen = foundReq ? requestedRoot : (requestedRoot || data.default_root || (state.boards[0] ? state.boards[0].root : ""));
+            if (chosen) {
+              selectBoard(chosen, false);
+            } else {
+              state.currentRoot = "";
+              state.snapshot = null;
+              closeSse();
+              setSseStatus("offline");
+              renderAll();
+            }
+          } else if (state.currentRoot) {
+            $boardSelect.value = state.currentRoot;
+          }
+        }).catch(function (err) {
+          showToast("Failed to load boards: " + err.message, "err");
+        });
+      }
+
+      function fetchBoardSnapshot() {
+        if (!state.currentRoot) {
+          state.snapshot = null;
+          renderAll();
+          return Promise.resolve();
+        }
+        var url = "/api/board?root=" + encodeURIComponent(state.currentRoot);
+        return apiGet(url).then(function (snap) {
+          state.snapshot = snap;
+          // If selected member no longer exists on this board, clear selection
+          if (state.selectedMember && !findMember(state.selectedMember)) {
+            state.selectedMember = "";
+          }
+          renderAll();
+          if (state.selectedMember && state.inspectorTab === "log") {
+            fetchMemberLog(state.selectedMember, true);
+          }
+        }).catch(function (err) {
+          showToast("Board error: " + err.message, "err");
+        });
+      }
+
+      function fetchMemberLog(name, silent) {
+        if (!state.currentRoot || !name) return Promise.resolve();
+        var url = "/api/member-log?root=" + encodeURIComponent(state.currentRoot) +
+          "&name=" + encodeURIComponent(name) +
+          "&lines=" + encodeURIComponent(state.logLines);
+        return apiGet(url).then(function (data) {
+          state.logCache[name] = data;
+          if (state.selectedMember === name && state.inspectorTab === "log") {
+            renderInspectorBody();
+          }
+        }).catch(function (err) {
+          if (!silent) showToast("Log error: " + err.message, "err");
+        });
+      }
+
+      function closeSse() {
+        if (state.es) {
+          try { state.es.close(); } catch (_) {}
+          state.es = null;
+        }
+      }
+
+      function connectSse(root) {
+        closeSse();
+        if (!root) {
+          setSseStatus("offline");
+          return;
+        }
+        setSseStatus("reconnecting");
+        var es = new EventSource("/api/events?root=" + encodeURIComponent(root));
+        state.es = es;
+
+        es.onopen = function () {
+          setSseStatus("connected");
+        };
+
+        es.addEventListener("update", function () {
+          setSseStatus("connected");
+          scheduleLiveRefresh();
+        });
+
+        es.onerror = function () {
+          if (state.es === es) setSseStatus("reconnecting");
+        };
+      }
+
+      function scheduleLiveRefresh() {
+        if (state.refreshTimer) clearTimeout(state.refreshTimer);
+        state.refreshTimer = setTimeout(function () {
+          state.refreshTimer = null;
+          fetchBoards(false);
+          fetchBoardSnapshot();
+        }, 160);
+      }
+
+      function selectBoard(root, updateUrl) {
+        state.currentRoot = root || "";
+        state.selectedMember = "";
+        state.lastModelSyncedMember = "";
+        state.logCache = {};
+        state.channelFilter = "all";
+        state.draftPostChannel = "";
+        $boardSelect.value = state.currentRoot;
+
+        if (updateUrl !== false) {
+          try {
+            var u = new URL(window.location.href);
+            if (state.currentRoot) u.searchParams.set("root", state.currentRoot);
+            else u.searchParams.delete("root");
+            window.history.replaceState({}, "", u.toString());
+          } catch (_) {}
+        }
+
+        fetchBoardSnapshot();
+        connectSse(state.currentRoot);
+      }
+
+      /* -------------------- Header Render -------------------- */
+      function renderBoardSelect() {
+        var html = "";
+        if (!state.boards.length) {
+          html = '<option value="">No boards found</option>';
+        } else {
+          for (var i = 0; i < state.boards.length; i++) {
+            var b = state.boards[i];
+            var title = b.title ? b.title : "(untitled)";
+            var tags = [];
+            if (b.working_count > 0) tags.push(b.working_count + " working");
+            if (b.teamwork_status) tags.push("TW:" + b.teamwork_status);
+            if (b.boost_count > 0) tags.push("Boost:" + b.boost_count);
+            var suffix = tags.length ? " [" + tags.join(" · ") + "]" : "";
+            var label = b.key + " · " + title + " · head #" + b.head + suffix;
+            html += '<option value="' + esc(b.root) + '">' + esc(label) + '</option>';
+          }
+        }
+        $boardSelect.innerHTML = html;
+        if (state.currentRoot) {
+          // Ensure pinned/custom root stays selectable even if not in list
+          var exists = state.boards.some(function (b) { return b.root === state.currentRoot; });
+          if (!exists) {
+            var opt = document.createElement("option");
+            opt.value = state.currentRoot;
+            opt.textContent = state.currentRoot;
+            $boardSelect.appendChild(opt);
+          }
+          $boardSelect.value = state.currentRoot;
+        }
+      }
+
+      /* -------------------- Master Render -------------------- */
+      function renderAll() {
+        var snap = state.snapshot;
+        if (!snap) {
+          $headPill.textContent = "#0";
+          $tabCountTopology.textContent = "0";
+          $tabCountTeamwork.textContent = "—";
+          $tabCountTeamwork.className = "tab-count";
+          $tabCountBoost.textContent = "0";
+          $tabCountBoost.className = "tab-count";
+          $tabCountFeed.textContent = "0";
+          $navMeta.innerHTML = "";
+          $workspace.className = "workspace-scroll";
+          $workspace.innerHTML =
+            '<div class="empty-state">' +
+              '<h3>No Swarm Board Selected</h3>' +
+              '<p>Start a board with <code>/swarm</code>, <code>/teamwork</code>, or <code>/boost</code>, or pass <code>--root /path/to/board</code> when starting <code>hermes swarm ui</code>.</p>' +
+            '</div>';
+          renderInspector();
+          return;
+        }
+
+        var meta = snap.meta || {};
+        var members = snap.members || [];
+        var messages = snap.messages || [];
+        var tw = snap.teamwork || { initialized: false };
+        var boostRuns = snap.boost || [];
+
+        $headPill.textContent = "#" + (meta.head || 0);
+        $headPill.title = "Board root: " + (meta.root || "");
+
+        // Tab badges
+        var workingCount = members.filter(function (m) { return !m.killed && m.state === "working"; }).length;
+        $tabCountTopology.textContent = String(members.length);
+        $tabCountTopology.className = workingCount > 0 ? "tab-count amber" : "tab-count";
+
+        if (tw.initialized) {
+          var ms = tw.milestones || [];
+          var passed = ms.filter(function (m) { return m.status === "passed"; }).length;
+          $tabCountTeamwork.textContent = passed + "/" + ms.length + " · " + (tw.status || "active");
+          $tabCountTeamwork.className = tw.status === "completed" ? "tab-count emerald" : "tab-count accent";
+        } else if (tw.scoping) {
+          $tabCountTeamwork.textContent = "scoping";
+          $tabCountTeamwork.className = "tab-count amber";
+        } else {
+          $tabCountTeamwork.textContent = "off";
+          $tabCountTeamwork.className = "tab-count";
+        }
+
+        $tabCountBoost.textContent = String(boostRuns.length);
+        $tabCountBoost.className = boostRuns.length > 0 ? "tab-count accent" : "tab-count";
+
+        $tabCountFeed.textContent = "#" + (meta.head || messages.length);
+
+        var idle = meta.idle || {};
+        var idleTag = idle.idle
+          ? '<span class="pill" style="color:var(--emerald);border-color:rgba(16,185,129,0.35);background:var(--emerald-soft)">idle</span>'
+          : (workingCount > 0
+              ? '<span class="pill" style="color:var(--amber);border-color:rgba(245,158,11,0.35);background:var(--amber-soft)">' + workingCount + ' working</span>'
+              : '<span class="pill">active</span>');
+        $navMeta.innerHTML = '<span class="mono" title="' + esc(meta.root || "") + '">' + esc(meta.title || meta.key || "") + '</span>' + idleTag;
+
+        // Render active workspace tab
+        if (state.activeTab === "feed") {
+          $workspace.className = "workspace-scroll feed-mode";
+          renderFeedView(snap);
+        } else {
+          $workspace.className = "workspace-scroll";
+          if (state.activeTab === "topology") renderTopologyView(snap);
+          else if (state.activeTab === "teamwork") renderTeamworkView(snap);
+          else if (state.activeTab === "boost") renderBoostView(snap);
+        }
+
+        renderInspector();
+      }
+
+      /* -------------------- Topology & Roster View -------------------- */
+      function buildBoostMemberMap(boostRuns) {
+        var map = {}; // memberName -> { run_id, round, kind, status }
+        (boostRuns || []).forEach(function (run) {
+          (run.rounds || []).forEach(function (r) {
+            if (r.coder) map[r.coder] = { run_id: run.run_id, round: r.round, kind: "coder", status: run.status };
+            if (r.breaker) map[r.breaker] = { run_id: run.run_id, round: r.round, kind: "breaker", status: run.status };
+          });
+        });
+        return map;
+      }
+
+      function renderMemberCard(m) {
+        var st = stateInfo(m);
+        var selected = state.selectedMember === m.name ? " selected" : "";
+        var killedCls = st.key === "killed" ? " killed" : "";
+
+        var badges = [];
+        badges.push('<span class="badge ' + roleBadgeClass(m.role) + '">' + esc(m.role || "worker") + '</span>');
+        if (m.readonly) {
+          badges.push('<span class="badge badge-ro" title="Kernel-enforced Landlock read-only filesystem">' + lockSvg() + ' Landlock RO</span>');
+        }
+        var ws = m.workspace || "inherit";
+        badges.push('<span class="badge badge-ws-' + esc(ws) + '" title="Workspace mode">' + esc(ws) + '</span>');
+
+        if (m.model || m.runner) {
+          var mr = [m.model, m.runner].filter(Boolean).join(" / ");
+          badges.push('<span class="badge" title="Configured model / runner">' + esc(mr) + '</span>');
+        }
+        if (m.forked_from) {
+          badges.push('<span class="badge badge-fork" title="Forked context from @' + esc(m.forked_from) + '">forked ← @' + esc(m.forked_from) + '</span>');
+        }
+        if (m.wake_pending > 0 && st.key !== "killed") {
+          badges.push('<span class="badge badge-wake" title="Unread waking messages">⚡ ' + esc(m.wake_pending) + ' pending</span>');
+        }
+        if (m.fail_streak > 0) {
+          badges.push('<span class="badge badge-fail" title="Fail streak: ' + esc(m.fail_streak) + (m.last_fail_kind ? " (" + esc(m.last_fail_kind) + ")" : "") + '">! fail ×' + esc(m.fail_streak) + '</span>');
+        }
+
+        var chList = (m.channels || []).map(function (c) { return "#" + c; }).join(" ");
+        return (
+          '<div class="member-card' + selected + killedCls + '" data-select-member="' + esc(m.name) + '" tabindex="0" role="button">' +
+            '<div class="member-head">' +
+              '<div class="member-identity">' +
+                '<span class="dot ' + st.dot + ' ' + st.pulse + '"></span>' +
+                '<span class="member-name">@' + esc(m.name) + '</span>' +
+              '</div>' +
+              '<span class="state-label state-' + st.key + '">' + esc(st.label) + '</span>' +
+            '</div>' +
+            '<div class="member-badges">' + badges.join("") + '</div>' +
+            '<div class="member-meta-row">' +
+              '<span class="mono">cursor #' + esc(m.cursor || 0) + (m.added_by ? ' · by @' + esc(m.added_by) : '') + '</span>' +
+              '<span class="mono">' + esc(chList || "#main") + '</span>' +
+            '</div>' +
+          '</div>'
+        );
+      }
+
+      function renderTopologyView(snap) {
+        var members = snap.members || [];
+        var tw = snap.teamwork || { initialized: false };
+        var boostRuns = snap.boost || [];
+
+        var working = 0, waiting = 0, paused = 0, killed = 0, ro = 0, pending = 0;
+        members.forEach(function (m) {
+          if (m.killed || m.state === "killed") killed++;
+          else if (m.state === "working") working++;
+          else if (m.state === "paused") paused++;
+          else waiting++;
+          if (m.readonly && !m.killed) ro++;
+          if (!m.killed && m.wake_pending > 0) pending += m.wake_pending;
+        });
+
+        var html = "";
+
+        // Compact Teamwork highlight banner when Teamwork is initialized
+        if (tw.initialized) {
+          var msPills = (tw.milestones || []).map(function (m) {
+            var cls = m.status === "passed" ? "badge-pass" : (m.status === "active" || m.status === "gating" ? "badge-info" : "");
+            return '<span class="badge ' + cls + '">' + esc(m.id) + ' · ' + esc(m.status) + '</span>';
+          }).join("");
+          html +=
+            '<div class="quick-banner">' +
+              '<div class="quick-banner-left">' +
+                '<span class="badge badge-role-orchestrator">TEAMWORK</span>' +
+                '<span class="badge ' + (tw.status === "completed" ? "badge-pass" : "badge-info") + '">' + esc(tw.status || "active") + '</span>' +
+                '<strong style="font-size:13px">' + esc(tw.goal || "Teamwork Board") + '</strong>' +
+                msPills +
+              '</div>' +
+              '<div class="quick-banner-actions">' +
+                '<button type="button" class="btn btn-sm" data-open-modal="spec">spec.md</button>' +
+                '<button type="button" class="btn btn-sm" data-open-modal="integrity">integrity.json</button>' +
+                '<button type="button" class="btn btn-primary btn-sm" data-jump-tab="teamwork">Milestones &amp; Gates →</button>' +
+              '</div>' +
+            '</div>';
+        }
+
+        // KPI row
+        html +=
+          '<div class="stats-row">' +
+            '<div class="stat-card"><span class="stat-label">Working</span><span class="stat-val amber">' + working + '</span></div>' +
+            '<div class="stat-card"><span class="stat-label">Waiting</span><span class="stat-val emerald">' + waiting + '</span></div>' +
+            '<div class="stat-card"><span class="stat-label">Paused</span><span class="stat-val orange">' + paused + '</span></div>' +
+            '<div class="stat-card"><span class="stat-label">Killed</span><span class="stat-val muted">' + killed + '</span></div>' +
+            '<div class="stat-card"><span class="stat-label">Landlock RO</span><span class="stat-val cyan">' + ro + '</span></div>' +
+            '<div class="stat-card"><span class="stat-label">Wake Pending</span><span class="stat-val">' + pending + '</span></div>' +
+          '</div>';
+
+        // Filter & view mode toolbar
+        html +=
+          '<div class="toolbar">' +
+            '<div class="toolbar-group">' +
+              '<button type="button" class="chip-btn ' + (state.memberFilter === "all" ? "active" : "") + '" data-mfilter="all">All (' + members.length + ')</button>' +
+              '<button type="button" class="chip-btn ' + (state.memberFilter === "active" ? "active" : "") + '" data-mfilter="active">Live (' + (members.length - killed) + ')</button>' +
+              '<button type="button" class="chip-btn ' + (state.memberFilter === "killed" ? "active" : "") + '" data-mfilter="killed">Killed (' + killed + ')</button>' +
+            '</div>' +
+            '<div class="toolbar-group">' +
+              '<button type="button" class="chip-btn ' + (state.topologyMode === "tree" ? "active" : "") + '" data-topomode="tree">Hierarchy Tree</button>' +
+              '<button type="button" class="chip-btn ' + (state.topologyMode === "grid" ? "active" : "") + '" data-topomode="grid">Flat Grid</button>' +
+            '</div>' +
+          '</div>';
+
+        var filtered = members.filter(function (m) {
+          var isKilled = Boolean(m.killed || m.state === "killed");
+          if (state.memberFilter === "active") return !isKilled;
+          if (state.memberFilter === "killed") return isKilled;
+          return true;
+        });
+
+        if (!filtered.length) {
+          html +=
+            '<div class="empty-state">' +
+              '<h3>No Members to Display</h3>' +
+              '<p>' + (members.length ? 'No members match the selected filter.' : 'This swarm board has no spawned members yet.') + '</p>' +
+            '</div>';
+          $workspace.innerHTML = html;
+          return;
+        }
+
+        if (state.topologyMode === "grid") {
+          html += '<div class="member-grid">' + filtered.map(renderMemberCard).join("") + '</div>';
+          $workspace.innerHTML = html;
+          return;
+        }
+
+        // Build parent -> children map
+        var byName = {};
+        filtered.forEach(function (m) { byName[m.name] = m; });
+        var childrenMap = {}; // parentName -> [member]
+        var boostMap = buildBoostMemberMap(boostRuns);
+        var boostGroupedNames = new Set();
+
+        // Check for cycle safety when resolving effective parent
+        function effectiveParent(m) {
+          var p = (m.added_by || "coordinator").trim() || "coordinator";
+          if (p === m.name || !byName[p]) return "coordinator";
+          // Cycle guard
+          var cur = p, seen = {};
+          seen[m.name] = true;
+          while (cur && cur !== "coordinator" && byName[cur]) {
+            if (seen[cur]) return "coordinator";
+            seen[cur] = true;
+            cur = (byName[cur].added_by || "coordinator").trim() || "coordinator";
+          }
+          return p;
+        }
+
+        // Group /boost coder/breaker pairs that sit under coordinator
+        var boostRunNodes = [];
+        (boostRuns || []).forEach(function (run) {
+          var roundPairs = [];
+          (run.rounds || []).forEach(function (r) {
+            var pair = [];
+            if (r.coder && byName[r.coder] && effectiveParent(byName[r.coder]) === "coordinator") {
+              pair.push(byName[r.coder]);
+              boostGroupedNames.add(r.coder);
+            }
+            if (r.breaker && byName[r.breaker] && effectiveParent(byName[r.breaker]) === "coordinator") {
+              pair.push(byName[r.breaker]);
+              boostGroupedNames.add(r.breaker);
+            }
+            if (pair.length) roundPairs.push({ round: r.round, verdict: r.breaker_verdict || "", members: pair });
+          });
+          if (roundPairs.length) {
+            boostRunNodes.push({ run: run, rounds: roundPairs });
+          }
+        });
+
+        filtered.forEach(function (m) {
+          if (boostGroupedNames.has(m.name)) return;
+          var p = effectiveParent(m);
+          if (!childrenMap[p]) childrenMap[p] = [];
+          childrenMap[p].push(m);
+        });
+
+        // Sort children cleanly: sentinel first, orchestrators next, workers, gates, alphabetical
+        var roleRank = { sentinel: 0, orchestrator: 1, worker: 2, explorer: 3, critic: 4, challenger: 5, auditor: 6, "success-auditor": 7 };
+        Object.keys(childrenMap).forEach(function (k) {
+          childrenMap[k].sort(function (a, b) {
+            var ra = roleRank[a.role] !== undefined ? roleRank[a.role] : 9;
+            var rb = roleRank[b.role] !== undefined ? roleRank[b.role] : 9;
+            if (ra !== rb) return ra - rb;
+            return a.name.localeCompare(b.name);
+          });
+        });
+
+        function renderSubtree(member) {
+          var kids = childrenMap[member.name] || [];
+          var isCollapsed = state.collapsedNodes.has(member.name);
+          var out = '<div class="tree-node">';
+          if (kids.length) {
+            out += '<div style="display:flex;align-items:flex-start;gap:7px">' +
+              '<button type="button" class="tree-collapse-btn" style="margin-top:12px" data-toggle-node="' + esc(member.name) + '" title="' + (isCollapsed ? "Expand" : "Collapse") + ' ' + kids.length + ' children">' +
+                (isCollapsed ? "+" : "−") +
+              '</button>' +
+              '<div style="flex:1;min-width:0">' + renderMemberCard(member) + '</div>' +
+            '</div>';
+            if (!isCollapsed) {
+              out += '<div class="tree-branch">' + kids.map(renderSubtree).join("") + '</div>';
+            }
+          } else {
+            out += renderMemberCard(member);
+          }
+          out += '</div>';
+          return out;
+        }
+
+        var rootKids = childrenMap["coordinator"] || [];
+        html +=
+          '<div class="tree-root-card">' +
+            '<div style="display:flex;align-items:center;gap:8px">' +
+              '<span class="dot dot-emerald"></span>' +
+              '<span class="mono" style="font-weight:700">@coordinator</span>' +
+              '<span class="badge">root</span>' +
+            '</div>' +
+            '<span class="mono muted" style="font-size:11.5px">' + filtered.length + ' member' + (filtered.length === 1 ? "" : "s") + '</span>' +
+          '</div>';
+
+        html += '<div class="tree-branch">';
+        html += rootKids.map(renderSubtree).join("");
+
+        // Render grouped /boost runs inside the topology tree
+        boostRunNodes.forEach(function (bn) {
+          var gKey = "boost-group:" + bn.run.run_id;
+          var collapsed = state.collapsedNodes.has(gKey);
+          var stCls = bn.run.status === "ready_to_land" ? "badge-pass" : (bn.run.status === "exhausted" ? "badge-fail" : "badge-info");
+          html +=
+            '<div class="tree-node">' +
+              '<div class="tree-group-header" data-toggle-node="' + esc(gKey) + '">' +
+                '<span class="tree-collapse-btn">' + (collapsed ? "+" : "−") + '</span>' +
+                '<span class="badge badge-role-orchestrator">/boost</span>' +
+                '<span class="mono">' + esc(bn.run.run_id) + '</span>' +
+                '<span class="badge ' + stCls + '">' + esc(bn.run.status) + '</span>' +
+                '<span class="muted" style="font-weight:400;margin-left:auto">' + bn.rounds.length + ' round' + (bn.rounds.length === 1 ? "" : "s") + '</span>' +
+              '</div>';
+          if (!collapsed) {
+            html += '<div class="tree-branch">';
+            bn.rounds.forEach(function (rp) {
+              var vBadge = rp.verdict === "unbroken"
+                ? '<span class="badge badge-pass">unbroken</span>'
+                : (rp.verdict === "broken" ? '<span class="badge badge-fail">broken</span>' : '<span class="badge">in progress</span>');
+              html +=
+                '<div class="tree-node">' +
+                  '<div style="display:flex;align-items:center;gap:6px;margin-bottom:6px">' +
+                    '<span class="badge">r' + esc(rp.round) + '</span>' +
+                    '<span class="muted" style="font-size:11.5px">Coder ↔ Breaker Pair</span>' +
+                    vBadge +
+                  '</div>' +
+                  '<div class="member-grid">' + rp.members.map(renderMemberCard).join("") + '</div>' +
+                '</div>';
+            });
+            html += '</div>';
+          }
+          html += '</div>';
+        });
+
+        html += '</div>';
+        $workspace.innerHTML = html;
+      }
+
+      /* -------------------- Teamwork View -------------------- */
+      function renderTeamworkView(snap) {
+        var tw = snap.teamwork || { initialized: false };
+        var html = "";
+
+        // Show /grill-me scoping interview status if present
+        if (tw.scoping && typeof tw.scoping === "object") {
+          var sc = tw.scoping;
+          var ans = sc.answers || {};
+          var keys = Object.keys(ans);
+          html +=
+            '<div class="tw-goal-banner" style="border-color:rgba(245,158,11,0.35)">' +
+              '<div class="tw-goal-top">' +
+                '<div>' +
+                  '<div style="display:flex;align-items:center;gap:8px">' +
+                    '<span class="badge badge-warn">/grill-me SCOPING</span>' +
+                    '<span class="badge">' + esc(sc.status || "interviewing") + '</span>' +
+                  '</div>' +
+                  '<div style="margin-top:5px;font-size:12.5px;color:var(--text-secondary)">Phase 1 scoping interview answers persisted on disk (' + keys.length + ' answered).</div>' +
+                '</div>' +
+              '</div>' +
+              (keys.length
+                ? '<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:8px">' +
+                    keys.map(function (k) {
+                      return '<div class="gate-cell"><span class="kv-label">' + esc(k) + '</span><span class="gate-summary">' + esc(ans[k]) + '</span></div>';
+                    }).join("") +
+                  '</div>'
+                : '') +
+            '</div>';
+        }
+
+        if (!tw.initialized) {
+          html +=
+            '<div class="empty-state">' +
+              '<h3>Teamwork Mode Not Initialized</h3>' +
+              '<p>This board is currently running in standard <code>/swarm</code> mode. Run <code>/grill-me</code> or <code>/teamwork</code> to lock a spec, integrity rules, and milestone-gated execution.</p>' +
+            '</div>';
+          $workspace.innerHTML = html;
+          return;
+        }
+
+        var milestones = tw.milestones || [];
+        var passedCount = milestones.filter(function (m) { return m.status === "passed"; }).length;
+        var pct = milestones.length ? Math.round((passedCount / milestones.length) * 100) : 0;
+
+        var twStatusCls = tw.status === "completed"
+          ? "badge-pass"
+          : (tw.status === "final_audit" ? "badge-warn" : (tw.status === "active" ? "badge-info" : ""));
+
+        html +=
+          '<div class="tw-goal-banner">' +
+            '<div class="tw-goal-top">' +
+              '<div style="min-width:0;flex:1">' +
+                '<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">' +
+                  '<span class="badge badge-role-orchestrator">TEAMWORK CONTRACT</span>' +
+                  '<span class="badge ' + twStatusCls + '">' + esc(tw.status || "initialized") + '</span>' +
+                  '<span class="mono muted" style="font-size:12px">' + passedCount + ' / ' + milestones.length + ' milestones passed (' + pct + '%)</span>' +
+                '</div>' +
+                '<h2 class="tw-goal-title">' + esc(tw.goal || "(no goal)") + '</h2>' +
+              '</div>' +
+              '<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">' +
+                '<button type="button" class="btn" data-open-modal="spec">View spec.md</button>' +
+                '<button type="button" class="btn" data-open-modal="integrity">View integrity.json</button>' +
+              '</div>' +
+            '</div>' +
+            '<div class="progress-track"><div class="progress-fill" style="width:' + pct + '%"></div></div>' +
+          '</div>';
+
+        // Final @success-auditor banner when present
+        var fa = tw.final_audit || {};
+        if (fa && fa.verdict) {
+          var faPass = String(fa.verdict).toLowerCase() === "pass";
+          html +=
+            '<div class="final-audit-banner ' + (faPass ? "pass" : "fail") + '">' +
+              '<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap">' +
+                '<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">' +
+                  '<span class="badge badge-role-success-auditor">@success-auditor</span>' +
+                  '<span class="badge ' + (faPass ? "badge-pass" : "badge-fail") + '">FINAL AUDIT: ' + esc(String(fa.verdict).toUpperCase()) + '</span>' +
+                  (fa.sha ? '<span class="badge badge-sha" data-copy="' + esc(fa.sha) + '" title="Click to copy SHA">' + esc(shortSha(fa.sha)) + '</span>' : '') +
+                  (fa.evidence_log ? '<span class="badge badge-pass" title="' + esc(fa.evidence_log) + '">log evidence ✓</span>' : '') +
+                '</div>' +
+                (fa.recorded_at ? '<span class="mono muted" style="font-size:11px">' + esc(fa.recorded_at) + '</span>' : '') +
+              '</div>' +
+              (fa.summary ? '<div style="font-size:12.5px">' + esc(fa.summary) + '</div>' : '') +
+            '</div>';
+        }
+
+        // Milestone cards
+        html += '<div class="milestone-list">';
+        milestones.forEach(function (m) {
+          var mStatusCls = m.status === "passed"
+            ? "badge-pass"
+            : (m.status === "active" || m.status === "gating" ? "badge-info" : "");
+          var verdicts = m.gate_verdicts || {};
+          var gateEval = m.gate_eval || { passed: false, reasons: [], verdicts: {} };
+
+          var gatesHtml = ["critic", "challenger", "auditor"].map(function (role) {
+            var v = verdicts[role];
+            var vState = v && v.verdict ? String(v.verdict).toLowerCase() : "missing";
+            var vCls = vState === "pass" ? "badge-pass" : (vState === "fail" ? "badge-fail" : "");
+            var logBadge = "";
+            if (v && v.evidence_log) {
+              logBadge = '<span class="badge badge-pass" title="Evidence: ' + esc(v.evidence_log) + '">log ✓</span>';
+            } else if (role === "auditor" && v) {
+              logBadge = '<span class="badge badge-warn" title="Auditor missing turn.log evidence">no log</span>';
+            }
+            var gateMemberName = m.id + "-" + role;
+            var hasMember = Boolean(findMember(gateMemberName));
+            return (
+              '<div class="gate-cell ' + esc(vState) + '">' +
+                '<div class="gate-cell-head">' +
+                  '<span class="mono ' + (hasMember ? "clickable-pill" : "") + '" style="font-weight:700;font-size:12px" ' +
+                    (hasMember ? 'data-select-member="' + esc(gateMemberName) + '"' : '') + '>' + esc(role) + '</span>' +
+                  '<span class="badge ' + vCls + '">' + esc(vState.toUpperCase()) + '</span>' +
+                '</div>' +
+                '<div style="display:flex;align-items:center;gap:5px;flex-wrap:wrap">' +
+                  (v && v.sha ? '<span class="badge badge-sha" data-copy="' + esc(v.sha) + '" title="Full SHA: ' + esc(v.sha) + '">' + esc(shortSha(v.sha)) + '</span>' : '<span class="muted mono" style="font-size:11px">no sha</span>') +
+                  logBadge +
+                '</div>' +
+                (v && v.summary ? '<div class="gate-summary">' + esc(v.summary) + '</div>' : '') +
+                (v && v.recorded_at ? '<div class="mono muted" style="font-size:10.5px">' + esc(v.recorded_at) + '</div>' : '') +
+              '</div>'
+            );
+          }).join("");
+
+          var workersChips = (m.workers || []).map(function (w) {
+            var exists = Boolean(findMember(w));
+            return '<span class="badge ' + (exists ? "clickable-pill" : "") + '" ' + (exists ? 'data-select-member="' + esc(w) + '"' : '') + '>@' + esc(w) + '</span>';
+          }).join("");
+
+          var orchExists = m.orchestrator && Boolean(findMember(m.orchestrator));
+          var isOpen = state.openSummaries.has(m.id);
+
+          html +=
+            '<article class="milestone-card status-' + esc(m.status || "pending") + '">' +
+              '<div class="milestone-head">' +
+                '<div style="min-width:0;flex:1">' +
+                  '<div style="display:flex;align-items:center;gap:7px;flex-wrap:wrap;margin-bottom:4px">' +
+                    '<span class="badge badge-role-orchestrator">' + esc(m.id) + '</span>' +
+                    '<span class="badge ' + mStatusCls + '">' + esc(m.status || "pending") + '</span>' +
+                    '<span class="badge clickable-pill" data-jump-channel="' + esc(m.channel || m.id) + '" title="Filter board feed to #' + esc(m.channel || m.id) + '">#' + esc(m.channel || m.id) + '</span>' +
+                    (m.orchestrator ? '<span class="badge ' + (orchExists ? "clickable-pill" : "") + '" ' + (orchExists ? 'data-select-member="' + esc(m.orchestrator) + '"' : '') + '>@' + esc(m.orchestrator) + '</span>' : '') +
+                    (m.landed_sha ? '<span class="badge badge-sha" data-copy="' + esc(m.landed_sha) + '" title="Landed SHA: ' + esc(m.landed_sha) + '">landed ' + esc(shortSha(m.landed_sha)) + '</span>' : '') +
+                  '</div>' +
+                  '<h3 class="milestone-title">' + esc(m.title || m.id) + '</h3>' +
+                  (m.acceptance ? '<p class="milestone-acc">' + esc(m.acceptance) + '</p>' : '') +
+                '</div>' +
+              '</div>' +
+
+              (workersChips ? '<div class="member-badges"><span class="muted" style="font-size:11.5px">Workers:</span> ' + workersChips + '</div>' : '') +
+
+              '<div>' +
+                '<div style="font-size:11px;text-transform:uppercase;letter-spacing:0.05em;color:var(--text-muted);font-weight:700;margin-bottom:6px;display:flex;align-items:center;justify-content:space-between">' +
+                  '<span>Deterministic Gate Matrix</span>' +
+                  (gateEval.passed
+                    ? '<span class="badge badge-pass">ALL GATES PASSED</span>'
+                    : '<span class="muted mono">' + (gateEval.reasons ? gateEval.reasons.length : 0) + ' pending check(s)</span>') +
+                '</div>' +
+                '<div class="gate-matrix">' + gatesHtml + '</div>' +
+              '</div>' +
+
+              (!gateEval.passed && gateEval.reasons && gateEval.reasons.length && m.status !== "pending"
+                ? '<div class="gate-reasons"><strong>Gate blockers:</strong> ' + gateEval.reasons.map(function (r) { return '<span class="mono">' + esc(r) + '</span>'; }).join(" · ") + '</div>'
+                : '') +
+
+              (m.summary_md
+                ? '<details class="summary-box" data-summary-id="' + esc(m.id) + '"' + (isOpen ? " open" : "") + '>' +
+                    '<summary>Handoff summary.md</summary>' +
+                    '<pre class="summary-pre">' + esc(m.summary_md) + '</pre>' +
+                  '</details>'
+                : '') +
+            '</article>';
+        });
+        html += '</div>';
+
+        $workspace.innerHTML = html;
+      }
+
+      /* -------------------- Boost Runs View -------------------- */
+      function renderBoostView(snap) {
+        var runs = snap.boost || [];
+        if (!runs.length) {
+          $workspace.innerHTML =
+            '<div class="empty-state">' +
+              '<h3>No /boost Runs on This Board</h3>' +
+              '<p>Start an iterative attempt → adversarial break-it loop with <code>/boost</code> to see round-by-round coder SHAs and breaker verdicts here.</p>' +
+            '</div>';
+          return;
+        }
+
+        var html = runs.map(function (run) {
+          var st = String(run.status || "attempting");
+          var stCls = st === "ready_to_land"
+            ? "badge-pass"
+            : (st === "exhausted" ? "badge-fail" : (st === "breaking" ? "badge-role-critic" : "badge-warn"));
+
+          var roundsHtml = (run.rounds || []).map(function (r) {
+            var v = String(r.breaker_verdict || "").toLowerCase();
+            var rCls = v === "unbroken" ? "unbroken" : (v === "broken" ? "broken" : "pending");
+            var vBadge = v === "unbroken"
+              ? '<span class="badge badge-pass">UNBROKEN</span>'
+              : (v === "broken" ? '<span class="badge badge-fail">BROKEN</span>' : '<span class="badge badge-warn">PENDING</span>');
+
+            var coderExists = r.coder && Boolean(findMember(r.coder));
+            var breakerExists = r.breaker && Boolean(findMember(r.breaker));
+
+            return (
+              '<div class="round-card ' + rCls + '">' +
+                '<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap">' +
+                  '<div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">' +
+                    '<span class="badge">r' + esc(r.round) + '</span>' +
+                    (r.coder ? '<span class="badge badge-role-worker ' + (coderExists ? "clickable-pill" : "") + '" ' + (coderExists ? 'data-select-member="' + esc(r.coder) + '"' : '') + '>@' + esc(r.coder) + '</span>' : '') +
+                    (r.candidate_sha ? '<span class="badge badge-sha" data-copy="' + esc(r.candidate_sha) + '" title="Candidate SHA: ' + esc(r.candidate_sha) + '">SHA ' + esc(shortSha(r.candidate_sha)) + '</span>' : '<span class="muted mono" style="font-size:11px">no candidate SHA yet</span>') +
+                    '<span>→</span>' +
+                    (r.breaker ? '<span class="badge badge-role-challenger ' + (breakerExists ? "clickable-pill" : "") + '" ' + (breakerExists ? 'data-select-member="' + esc(r.breaker) + '"' : '') + '>@' + esc(r.breaker) + '</span>' : '') +
+                    vBadge +
+                    (r.evidence_log ? '<span class="badge badge-pass" title="' + esc(r.evidence_log) + '">log ✓</span>' : '') +
+                  '</div>' +
+                  '<span class="mono muted" style="font-size:11px">' + esc(r.finished_at || r.started_at || "") + '</span>' +
+                '</div>' +
+                (r.attempt_summary ? '<div style="font-size:12.5px"><strong style="color:var(--text-secondary)">Coder:</strong> ' + esc(r.attempt_summary) + '</div>' : '') +
+                (r.breaker_report ? '<div style="font-size:12.5px;padding:7px 9px;border-radius:5px;background:var(--bg-input);border:1px solid var(--border);white-space:pre-wrap;word-break:break-word"><strong style="color:var(--text-secondary)">Breaker Report:</strong> ' + esc(r.breaker_report) + '</div>' : '') +
+              '</div>'
+            );
+          }).join("");
+
+          return (
+            '<article class="boost-card">' +
+              '<div class="milestone-head">' +
+                '<div style="min-width:0;flex:1">' +
+                  '<div style="display:flex;align-items:center;gap:7px;flex-wrap:wrap;margin-bottom:5px">' +
+                    '<span class="badge badge-role-orchestrator">/boost</span>' +
+                    '<span class="mono" style="font-weight:700;font-size:14px">' + esc(run.run_id) + '</span>' +
+                    '<span class="badge ' + stCls + '">' + esc(st) + '</span>' +
+                    '<span class="badge">Round ' + esc(run.current_round || 0) + ' / ' + esc(run.max_rounds || "?") + '</span>' +
+                  '</div>' +
+                  '<div style="font-size:13.5px;font-weight:600">' + esc(run.problem || "") + '</div>' +
+                  (run.test_cmd ? '<div class="mono muted" style="font-size:11.5px;margin-top:4px">test_cmd: <code>' + esc(run.test_cmd) + '</code></div>' : '') +
+                '</div>' +
+                '<span class="mono muted" style="font-size:11px">' + esc(run.updated_at || "") + '</span>' +
+              '</div>' +
+
+              (run.winning_sha
+                ? '<div class="boost-winner">' +
+                    '<strong>Winning Candidate:</strong>' +
+                    '<span class="badge badge-sha" data-copy="' + esc(run.winning_sha) + '" title="Click to copy SHA">' + esc(run.winning_sha) + '</span>' +
+                    (run.winning_worker ? '<span class="badge badge-role-worker clickable-pill" data-select-member="' + esc(run.winning_worker) + '">@' + esc(run.winning_worker) + '</span>' : '') +
+                  '</div>'
+                : '') +
+
+              '<div class="timeline">' + (roundsHtml || '<div class="muted">No rounds recorded yet.</div>') + '</div>' +
+            '</article>'
+          );
+        }).join("");
+
+        $workspace.innerHTML = html;
+      }
+
+      /* -------------------- Live Board Feed View -------------------- */
+      function renderFeedView(snap) {
+        var meta = snap.meta || {};
+        var channels = meta.channels || [{ name: "main", topic: "", archived: false, subscribers: [] }];
+        var messages = snap.messages || [];
+        var members = snap.members || [];
+
+        // Preserve focus & draft text if feed DOM already mounted
+        var prevStream = document.getElementById("feedStream");
+        var wasAtBottom = true;
+        if (prevStream) {
+          wasAtBottom = (prevStream.scrollHeight - prevStream.scrollTop - prevStream.clientHeight) < 40;
+        }
+        var prevSearch = document.getElementById("feedSearchInput");
+        var searchFocused = prevSearch && document.activeElement === prevSearch;
+        var prevPostText = document.getElementById("postTextInput");
+        if (prevPostText) state.draftPostText = prevPostText.value;
+        var prevPostAgent = document.getElementById("postAgentInput");
+        if (prevPostAgent) state.draftPostAgent = prevPostAgent.value;
+        var prevPostCh = document.getElementById("postChannelSelect");
+        if (prevPostCh) state.draftPostChannel = prevPostCh.value;
+
+        var selectedChannelObj = channels.find(function (c) { return c.name === state.channelFilter; });
+        var query = state.feedSearch.trim().toLowerCase();
+
+        var visibleMsgs = messages.filter(function (msg) {
+          var ch = msg.channel || "main";
+          if (state.channelFilter !== "all" && ch !== state.channelFilter) return false;
+          if (query) {
+            var hay = ("#" + msg.seq + " " + (msg.agent || "") + " #" + ch + " " + (msg.text || "")).toLowerCase();
+            if (hay.indexOf(query) === -1) return false;
+          }
+          return true;
+        });
+
+        var chNames = channels.map(function (c) { return c.name; });
+        if (chNames.indexOf("main") === -1) chNames.unshift("main");
+
+        var chPills =
+          '<button type="button" class="chip-btn ' + (state.channelFilter === "all" ? "active" : "") + '" data-chfilter="all">all (' + messages.length + ')</button>' +
+          channels.map(function (c) {
+            var cnt = messages.filter(function (m) { return (m.channel || "main") === c.name; }).length;
+            var arch = c.archived ? " (archived)" : "";
+            return '<button type="button" class="chip-btn ' + (state.channelFilter === c.name ? "active" : "") + '" data-chfilter="' + esc(c.name) + '" title="' + esc(c.topic || ("#" + c.name)) + '">#' + esc(c.name) + ' (' + cnt + ')' + esc(arch) + '</button>';
+          }).join("");
+
+        var msgsHtml = visibleMsgs.length
+          ? visibleMsgs.map(function (msg) {
+              var ch = msg.channel || "main";
+              var inRoster = Boolean(findMember(msg.agent));
+              return (
+                '<div class="msg-row">' +
+                  '<div class="msg-head">' +
+                    '<div class="msg-meta">' +
+                      '<span class="msg-seq">#' + esc(msg.seq) + '</span>' +
+                      '<span class="msg-author ' + (inRoster ? "clickable" : "") + '" ' + (inRoster ? 'data-select-member="' + esc(msg.agent) + '"' : '') + '>@' + esc(msg.agent || "unknown") + '</span>' +
+                      '<span class="msg-ch" data-chfilter="' + esc(ch) + '">#' + esc(ch) + '</span>' +
+                    '</div>' +
+                    '<span class="msg-ts">' + esc(msg.ts || "") + '</span>' +
+                  '</div>' +
+                  '<div class="msg-body">' + formatMessageHtml(msg.text || "") + '</div>' +
+                '</div>'
+              );
+            }).join("")
+          : '<div class="empty-state" style="margin:auto"><h3>No Messages</h3><p>' +
+              (messages.length ? "No posts match the current channel or search filter." : "The board has no posts yet. Send the first message below.") +
+            '</p></div>';
+
+        var postCh = state.draftPostChannel || (state.channelFilter !== "all" ? state.channelFilter : "main");
+        if (chNames.indexOf(postCh) === -1) postCh = "main";
+
+        var datalistOpts = ['<option value="coordinator"></option>', '<option value="human"></option>']
+          .concat(members.map(function (m) { return '<option value="' + esc(m.name) + '"></option>'; }))
+          .join("");
+
+        // Only mount shell once if already in feed mode so typing in post box isn't interrupted!
+        if (document.getElementById("feedStream") && document.getElementById("postForm")) {
+          document.getElementById("feedChannelPills").innerHTML = chPills;
+          var $topic = document.getElementById("feedChannelTopic");
+          if (selectedChannelObj && selectedChannelObj.topic) {
+            $topic.textContent = "#" + selectedChannelObj.name + ": " + selectedChannelObj.topic;
+            $topic.classList.remove("hidden");
+          } else {
+            $topic.classList.add("hidden");
+          }
+          var $stream = document.getElementById("feedStream");
+          $stream.innerHTML = msgsHtml;
+          if (state.feedAutoScroll && wasAtBottom) $stream.scrollTop = $stream.scrollHeight;
+
+          // Update channel select options without breaking chosen value
+          var $sel = document.getElementById("postChannelSelect");
+          $sel.innerHTML = chNames.map(function (c) {
+            return '<option value="' + esc(c) + '">#' + esc(c) + '</option>';
+          }).join("");
+          $sel.value = postCh;
+          document.getElementById("agentDatalist").innerHTML = datalistOpts;
+          return;
+        }
+
+        $workspace.innerHTML =
+          '<div class="feed-controls">' +
+            '<div class="feed-controls-row">' +
+              '<div class="channel-pills" id="feedChannelPills">' + chPills + '</div>' +
+              '<div style="display:flex;align-items:center;gap:8px">' +
+                '<input type="search" id="feedSearchInput" class="search-input" placeholder="Search messages, @agent, #seq..." value="' + esc(state.feedSearch) + '" />' +
+                '<label class="check-label"><input type="checkbox" id="feedAutoScrollCheck"' + (state.feedAutoScroll ? " checked" : "") + ' /> Auto-scroll</label>' +
+              '</div>' +
+            '</div>' +
+            '<div id="feedChannelTopic" class="muted mono ' + (selectedChannelObj && selectedChannelObj.topic ? "" : "hidden") + '" style="font-size:11.5px">' +
+              (selectedChannelObj && selectedChannelObj.topic ? esc("#" + selectedChannelObj.name + ": " + selectedChannelObj.topic) : "") +
+            '</div>' +
+          '</div>' +
+
+          '<div id="feedStream" class="feed-stream">' + msgsHtml + '</div>' +
+
+          '<form id="postForm" class="post-bar">' +
+            '<div class="post-bar-top">' +
+              '<span style="font-size:11.5px;font-weight:700;color:var(--text-secondary)">Post to Board</span>' +
+              '<select id="postChannelSelect" class="field-select mono" aria-label="Channel">' +
+                chNames.map(function (c) { return '<option value="' + esc(c) + '"' + (c === postCh ? " selected" : "") + '>#' + esc(c) + '</option>'; }).join("") +
+              '</select>' +
+              '<input type="text" id="postAgentInput" class="field-input mono" list="agentDatalist" placeholder="as_agent" value="' + esc(state.draftPostAgent || "coordinator") + '" style="width:165px" aria-label="Post as agent" />' +
+              '<datalist id="agentDatalist">' + datalistOpts + '</datalist>' +
+            '</div>' +
+            '<div class="post-bar-main">' +
+              '<textarea id="postTextInput" class="field-textarea" rows="1" placeholder="Write a message... (use @name to wake a member, Enter to send, Shift+Enter for newline)">' + esc(state.draftPostText) + '</textarea>' +
+              '<button type="submit" id="postSubmitBtn" class="btn btn-primary" style="height:auto">Send</button>' +
+            '</div>' +
+          '</form>';
+
+        var $newStream = document.getElementById("feedStream");
+        if ($newStream) $newStream.scrollTop = $newStream.scrollHeight;
+        if (searchFocused) {
+          var sEl = document.getElementById("feedSearchInput");
+          if (sEl) { sEl.focus(); sEl.selectionStart = sEl.selectionEnd = sEl.value.length; }
+        }
+      }
+
+      /* -------------------- Member Inspector Drawer -------------------- */
+      function selectMember(name) {
+        if (!name || !findMember(name)) return;
+        var changed = state.selectedMember !== name;
+        state.selectedMember = name;
+        $inspectorDrawer.classList.add("open");
+        $inspectorBackdrop.classList.add("open");
+
+        var m = findMember(name);
+        if (state.inspectorTab === "fork" && !(m && m.fork_context)) {
+          state.inspectorTab = "log";
+        }
+        renderAll();
+        if (changed || !state.logCache[name]) {
+          fetchMemberLog(name, false);
+        }
+      }
+
+      function closeInspectorMobile() {
+        $inspectorDrawer.classList.remove("open");
+        $inspectorBackdrop.classList.remove("open");
+      }
+
+      function renderInspector() {
+        var m = state.selectedMember ? findMember(state.selectedMember) : null;
+        if (!m) {
+          $inspectorEmpty.classList.remove("hidden");
+          $inspectorContent.classList.add("hidden");
+          $inspectorContent.style.display = "none";
+          return;
+        }
+
+        $inspectorEmpty.classList.add("hidden");
+        $inspectorContent.classList.remove("hidden");
+        $inspectorContent.style.display = "flex";
+
+        var st = stateInfo(m);
+        $inspName.textContent = "@" + m.name;
+
+        if (m.attach) {
+          $copyAttachBtn.classList.remove("hidden");
+          $copyAttachBtn.title = m.attach;
+        } else {
+          $copyAttachBtn.classList.add("hidden");
+        }
+
+        var badges = [];
+        badges.push('<span class="state-label state-' + st.key + '"><span class="dot ' + st.dot + ' ' + st.pulse + '"></span>' + esc(st.label) + '</span>');
+        badges.push('<span class="badge ' + roleBadgeClass(m.role) + '">' + esc(m.role || "worker") + '</span>');
+        if (m.readonly) {
+          badges.push('<span class="badge badge-ro">' + lockSvg() + ' Landlock RO</span>');
+        }
+        badges.push('<span class="badge badge-ws-' + esc(m.workspace || "inherit") + '">' + esc(m.workspace || "inherit") + '</span>');
+        if (m.forked_from) {
+          badges.push('<span class="badge badge-fork">forked ← @' + esc(m.forked_from) + '</span>');
+        }
+        if (m.wake_pending > 0 && st.key !== "killed") {
+          badges.push('<span class="badge badge-wake">⚡ ' + esc(m.wake_pending) + ' pending</span>');
+        }
+        $inspBadges.innerHTML = badges.join("");
+
+        $inspKv.innerHTML =
+          '<div class="kv-item"><span class="kv-label">Cursor</span><span class="kv-val">#' + esc(m.cursor || 0) + ' (' + esc(m.wake_mode || "mentions") + ')</span></div>' +
+          '<div class="kv-item"><span class="kv-label">Added By</span><span class="kv-val">@' + esc(m.added_by || "coordinator") + '</span></div>' +
+          '<div class="kv-item"><span class="kv-label">Model</span><span class="kv-val">' + esc(m.model || "(default)") + '</span></div>' +
+          '<div class="kv-item"><span class="kv-label">Runner</span><span class="kv-val">' + esc(m.runner || "(default)") + '</span></div>' +
+          '<div class="kv-item" style="grid-column:span 2"><span class="kv-label">Channels</span><span class="kv-val">' + esc((m.channels || []).map(function (c) { return "#" + c; }).join(" ") || "#main") + '</span></div>';
+
+        // Fork tab visibility
+        if (m.fork_context) {
+          $itabForkBtn.classList.remove("hidden");
+        } else {
+          $itabForkBtn.classList.add("hidden");
+          if (state.inspectorTab === "fork") state.inspectorTab = "log";
+        }
+
+        // Update inspector tab buttons
+        var itabs = $inspectorDrawer.querySelectorAll(".itab-btn");
+        for (var i = 0; i < itabs.length; i++) {
+          var isAct = itabs[i].getAttribute("data-itab") === state.inspectorTab;
+          itabs[i].classList.toggle("active", isAct);
+        }
+
+        renderInspectorBody();
+
+        // Sync model/runner inputs only when switching member so we never overwrite active typing
+        if (state.lastModelSyncedMember !== m.name) {
+          $modelInput.value = m.model || "";
+          $runnerInput.value = m.runner || "";
+          state.lastModelSyncedMember = m.name;
+        }
+
+        var isWorking = !m.killed && m.state === "working";
+        var isKilled = Boolean(m.killed || m.state === "killed");
+        var modelDisabled = isWorking || isKilled;
+        $modelInput.disabled = modelDisabled;
+        $runnerInput.disabled = modelDisabled;
+        $modelSubmitBtn.disabled = modelDisabled;
+
+        var disableTip = isWorking
+          ? "Cannot switch model/runner while member is working — wait for it to park"
+          : (isKilled ? "Member is killed" : "Switch model and/or runner");
+        $modelForm.title = disableTip;
+        $modelSubmitBtn.title = disableTip;
+        $modelHint.textContent = isWorking ? "locked while working" : (isKilled ? "killed" : "parked · editable");
+        $modelHint.style.color = isWorking ? "var(--amber)" : "var(--text-muted)";
+
+        // Reconcile button shown when working or paused
+        var canReconcile = !isKilled && (m.state === "working" || m.state === "paused");
+        $reconcileRow.classList.toggle("hidden", !canReconcile);
+      }
+
+      function renderInspectorBody() {
+        var m = state.selectedMember ? findMember(state.selectedMember) : null;
+        if (!m) return;
+
+        if (state.inspectorTab === "log") {
+          $logToolbar.classList.remove("hidden");
+          var cached = state.logCache[m.name];
+          if (!cached) {
+            $logStatusText.textContent = m.has_turn_log ? "Loading turn.log..." : "No turn.log yet";
+            $inspectorPre.textContent = m.has_turn_log ? "Loading..." : "(No turn.log recorded yet for @" + m.name + ")";
+          } else if (!cached.exists) {
+            $logStatusText.textContent = "turn.log (not created)";
+            $inspectorPre.textContent = "(No turn.log file exists yet for @" + m.name + ")";
+          } else {
+            $logStatusText.textContent = "turn.log · last " + cached.lines + " lines";
+            $inspectorPre.textContent = cached.content || "(turn.log is empty)";
+            if (state.logAutoFollow) {
+              $inspectorPre.scrollTop = $inspectorPre.scrollHeight;
+            }
+          }
+        } else if (state.inspectorTab === "brief") {
+          $logToolbar.classList.add("hidden");
+          $inspectorPre.textContent = m.brief || "(No brief.md found)";
+        } else if (state.inspectorTab === "fork") {
+          $logToolbar.classList.add("hidden");
+          $inspectorPre.textContent = m.fork_context || "(No fork_context.md found)";
+        }
+      }
+
+      /* -------------------- Actions -------------------- */
+      function handlePostSubmit(ev) {
+        ev.preventDefault();
+        if (!state.currentRoot) return;
+        var $ch = document.getElementById("postChannelSelect");
+        var $ag = document.getElementById("postAgentInput");
+        var $tx = document.getElementById("postTextInput");
+        var $btn = document.getElementById("postSubmitBtn");
+        var text = ($tx.value || "").trim();
+        if (!text) {
+          showToast("Enter a message before posting", "err");
+          return;
+        }
+        $btn.disabled = true;
+        apiPost("/api/post", {
+          root: state.currentRoot,
+          channel: $ch.value || "main",
+          as_agent: ($ag.value || "coordinator").trim() || "coordinator",
+          text: text
+        }).then(function (res) {
+          $tx.value = "";
+          state.draftPostText = "";
+          showToast("Posted #" + res.seq + " to #" + res.channel, "ok");
+          fetchBoardSnapshot();
+        }).catch(function (err) {
+          showToast("Post failed: " + err.message, "err");
+        }).finally(function () {
+          $btn.disabled = false;
+        });
+      }
+
+      function handleModelSubmit(ev) {
+        ev.preventDefault();
+        var m = state.selectedMember ? findMember(state.selectedMember) : null;
+        if (!m || !state.currentRoot) return;
+        var modelVal = $modelInput.value.trim();
+        var runnerVal = $runnerInput.value.trim();
+        var payload = { root: state.currentRoot, name: m.name };
+        if (modelVal !== (m.model || "")) payload.model = modelVal;
+        if (runnerVal !== (m.runner || "")) payload.runner = runnerVal;
+        // If unchanged but non-empty, allow explicit re-apply
+        if (payload.model === undefined && payload.runner === undefined) {
+          if (modelVal) payload.model = modelVal;
+          if (runnerVal) payload.runner = runnerVal;
+        }
+        if (payload.model === undefined && payload.runner === undefined) {
+          showToast("Enter a model or runner to apply", "err");
+          return;
+        }
+        $modelSubmitBtn.disabled = true;
+        apiPost("/api/model", payload).then(function (res) {
+          showToast("Updated @" + res.name + " model/runner", "ok");
+          state.lastModelSyncedMember = "";
+          fetchBoardSnapshot();
+        }).catch(function (err) {
+          showToast("Model switch failed: " + err.message, "err");
+        }).finally(function () {
+          renderInspector();
+        });
+      }
+
+      function handleReconcile() {
+        var m = state.selectedMember ? findMember(state.selectedMember) : null;
+        if (!m || !state.currentRoot) return;
+        $reconcileBtn.disabled = true;
+        apiPost("/api/reconcile", {
+          root: state.currentRoot,
+          name: m.name,
+          advance: Boolean($reconcileAdvance.checked),
+          force: Boolean($reconcileForce.checked)
+        }).then(function (res) {
+          if (res.reconciled) {
+            showToast("Reconciled @" + res.name + " (was " + (res.was || res.state || "stuck") + ")", "ok");
+          } else {
+            showToast("Not reconciled: " + (res.reason || (res.busy ? "member is busy" : "no change")), "err");
+          }
+          fetchBoardSnapshot();
+        }).catch(function (err) {
+          showToast("Reconcile failed: " + err.message, "err");
+        }).finally(function () {
+          $reconcileBtn.disabled = false;
+        });
+      }
+
+      function manualRefresh() {
+        $refreshBtn.classList.add("spinning");
+        Promise.all([fetchBoards(false), fetchBoardSnapshot()]).finally(function () {
+          setTimeout(function () { $refreshBtn.classList.remove("spinning"); }, 260);
+        });
+      }
+
+      /* -------------------- Event Delegation & Listeners -------------------- */
+      $boardSelect.addEventListener("change", function () {
+        selectBoard($boardSelect.value, true);
+      });
+
+      $refreshBtn.addEventListener("click", manualRefresh);
+      $themeBtn.addEventListener("click", toggleTheme);
+
+      // Workspace tabs
+      document.querySelectorAll(".tab-btn").forEach(function (btn) {
+        btn.addEventListener("click", function () {
+          var tab = btn.getAttribute("data-tab");
+          switchTab(tab);
+        });
+      });
+
+      function switchTab(tab) {
+        state.activeTab = tab;
+        document.querySelectorAll(".tab-btn").forEach(function (b) {
+          var active = b.getAttribute("data-tab") === tab;
+          b.classList.toggle("active", active);
+          b.setAttribute("aria-selected", active ? "true" : "false");
+        });
+        renderAll();
+      }
+
+      // Workspace delegated clicks
+      $workspace.addEventListener("click", function (ev) {
+        var target = ev.target;
+
+        // Copy SHA badge
+        var copyEl = target.closest("[data-copy]");
+        if (copyEl) {
+          ev.stopPropagation();
+          copyText(copyEl.getAttribute("data-copy"), "SHA copied to clipboard");
+          return;
+        }
+
+        // Open spec/integrity modal
+        var modalEl = target.closest("[data-open-modal]");
+        if (modalEl && state.snapshot && state.snapshot.teamwork) {
+          ev.stopPropagation();
+          var which = modalEl.getAttribute("data-open-modal");
+          if (which === "spec") {
+            openModal("teamwork/spec.md", state.snapshot.teamwork.spec || "(spec.md is empty)");
+          } else {
+            openModal("teamwork/integrity.json", JSON.stringify(state.snapshot.teamwork.integrity || {}, null, 2));
+          }
+          return;
+        }
+
+        // Jump tab
+        var jumpTab = target.closest("[data-jump-tab]");
+        if (jumpTab) {
+          switchTab(jumpTab.getAttribute("data-jump-tab"));
+          return;
+        }
+
+        // Jump channel in feed
+        var jumpCh = target.closest("[data-jump-channel]");
+        if (jumpCh) {
+          state.channelFilter = jumpCh.getAttribute("data-jump-channel") || "all";
+          state.draftPostChannel = state.channelFilter !== "all" ? state.channelFilter : "main";
+          switchTab("feed");
+          return;
+        }
+
+        // Member filter
+        var mf = target.closest("[data-mfilter]");
+        if (mf) {
+          state.memberFilter = mf.getAttribute("data-mfilter");
+          renderAll();
+          return;
+        }
+
+        // Topology view mode
+        var tm = target.closest("[data-topomode]");
+        if (tm) {
+          state.topologyMode = tm.getAttribute("data-topomode");
+          renderAll();
+          return;
+        }
+
+        // Tree collapse toggle
+        var tog = target.closest("[data-toggle-node]");
+        if (tog) {
+          ev.stopPropagation();
+          var key = tog.getAttribute("data-toggle-node");
+          if (state.collapsedNodes.has(key)) state.collapsedNodes.delete(key);
+          else state.collapsedNodes.add(key);
+          renderAll();
+          return;
+        }
+
+        // Channel filter pill in feed
+        var chf = target.closest("[data-chfilter]");
+        if (chf) {
+          state.channelFilter = chf.getAttribute("data-chfilter") || "all";
+          if (state.channelFilter !== "all") state.draftPostChannel = state.channelFilter;
+          renderAll();
+          return;
+        }
+
+        // Select member
+        var memEl = target.closest("[data-select-member]");
+        if (memEl) {
+          selectMember(memEl.getAttribute("data-select-member"));
+        }
+      });
+
+      // Keyboard activation on member cards
+      $workspace.addEventListener("keydown", function (ev) {
+        if ((ev.key === "Enter" || ev.key === " ") && ev.target.hasAttribute("data-select-member")) {
+          ev.preventDefault();
+          selectMember(ev.target.getAttribute("data-select-member"));
+        }
+        if (ev.target && ev.target.id === "postTextInput" && ev.key === "Enter" && !ev.shiftKey) {
+          ev.preventDefault();
+          var form = document.getElementById("postForm");
+          if (form) form.requestSubmit();
+        }
+      });
+
+      // Track <details> open/close state for milestone summaries
+      $workspace.addEventListener("toggle", function (ev) {
+        if (ev.target && ev.target.matches("details[data-summary-id]")) {
+          var id = ev.target.getAttribute("data-summary-id");
+          if (ev.target.open) state.openSummaries.add(id);
+          else state.openSummaries.delete(id);
+        }
+      }, true);
+
+      // Feed search & auto-scroll & form submit delegation
+      $workspace.addEventListener("input", function (ev) {
+        if (ev.target.id === "feedSearchInput") {
+          state.feedSearch = ev.target.value;
+          if (state.snapshot) renderFeedView(state.snapshot);
+        } else if (ev.target.id === "postTextInput") {
+          state.draftPostText = ev.target.value;
+        } else if (ev.target.id === "postAgentInput") {
+          state.draftPostAgent = ev.target.value;
+        }
+      });
+
+      $workspace.addEventListener("change", function (ev) {
+        if (ev.target.id === "feedAutoScrollCheck") {
+          state.feedAutoScroll = ev.target.checked;
+        } else if (ev.target.id === "postChannelSelect") {
+          state.draftPostChannel = ev.target.value;
+        }
+      });
+
+      $workspace.addEventListener("submit", function (ev) {
+        if (ev.target.id === "postForm") handlePostSubmit(ev);
+      });
+
+      // Inspector controls
+      $inspectorCloseBtn.addEventListener("click", closeInspectorMobile);
+      $inspectorBackdrop.addEventListener("click", closeInspectorMobile);
+
+      $copyAttachBtn.addEventListener("click", function () {
+        var m = state.selectedMember ? findMember(state.selectedMember) : null;
+        if (m && m.attach) copyText(m.attach, "Copied tmux attach command");
+      });
+
+      $inspectorDrawer.querySelectorAll(".itab-btn").forEach(function (btn) {
+        btn.addEventListener("click", function () {
+          state.inspectorTab = btn.getAttribute("data-itab");
+          renderInspector();
+          if (state.inspectorTab === "log" && state.selectedMember) {
+            fetchMemberLog(state.selectedMember, false);
+          }
+        });
+      });
+
+      $logLinesSelect.addEventListener("change", function () {
+        state.logLines = parseInt($logLinesSelect.value, 10) || 200;
+        if (state.selectedMember) fetchMemberLog(state.selectedMember, false);
+      });
+
+      $logAutoFollow.addEventListener("change", function () {
+        state.logAutoFollow = $logAutoFollow.checked;
+      });
+
+      $logRefreshBtn.addEventListener("click", function () {
+        if (state.selectedMember) fetchMemberLog(state.selectedMember, false);
+      });
+
+      $modelForm.addEventListener("submit", handleModelSubmit);
+      $reconcileBtn.addEventListener("click", handleReconcile);
+
+      // Modal controls
+      $modalCloseBtn.addEventListener("click", closeModal);
+      $modalBackdrop.addEventListener("click", function (ev) {
+        if (ev.target === $modalBackdrop) closeModal();
+      });
+      $modalCopyBtn.addEventListener("click", function () {
+        copyText(state.modalRawText, "Copied document contents");
+      });
+
+      // Global shortcuts
+      document.addEventListener("keydown", function (ev) {
+        if (ev.key === "Escape") {
+          if ($modalBackdrop.classList.contains("open")) closeModal();
+          else closeInspectorMobile();
+        } else if (
+          ev.key === "r" &&
+          !ev.ctrlKey && !ev.metaKey && !ev.altKey &&
+          !/^(INPUT|TEXTAREA|SELECT)$/.test((document.activeElement && document.activeElement.tagName) || "")
+        ) {
+          manualRefresh();
+        }
+      });
+
+      /* -------------------- Boot -------------------- */
+      renderThemeIcon();
+      fetchBoards(true);
+    })();
+  </script>
+</body>
+</html>

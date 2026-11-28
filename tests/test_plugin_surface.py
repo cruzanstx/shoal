@@ -87,9 +87,9 @@ check("all swarm tools registered", sorted(t["name"] for t in ctx.tools),
        "swarm_boards", "swarm_capture", "swarm_channel", "swarm_init",
        "swarm_join", "swarm_kill", "swarm_land", "swarm_model", "swarm_post",
        "swarm_read", "swarm_reconcile", "swarm_review", "swarm_status",
-       "swarm_tick", "swarm_title", "swarm_use", "teamwork_gate",
+       "swarm_tick", "swarm_title", "swarm_ui", "swarm_use", "teamwork_gate",
        "teamwork_init", "teamwork_milestone", "teamwork_status"])
-check("exactly 24 tools registered", len(ctx.tools), 24)
+check("exactly 25 tools registered", len(ctx.tools), 25)
 check("one toolset", {t["toolset"] for t in ctx.tools}, {"swarm"})
 check("/swarm, /teamwork, /boost registered",
       [c["name"] for c in ctx.commands], ["swarm", "teamwork", "boost"])
@@ -482,6 +482,20 @@ try:
     rc, cli_add = _run_cli(["--root", tmp, "add", "--name", "w1-cf", "--brief", "cli fork", "--fork", "w1"])
     check("cli add --fork succeeds", (rc, cli_add["added"]), (0, "w1-cf"))
     check("cli add --fork records forked_from", b.load()["members"]["w1-cf"].get("forked_from"), "w1")
+
+    print("plugin surface — swarm_ui, /swarm ui, and cli ui status")
+    ui_st = json.loads(tools.handle_ui({"action": "status"}))
+    check("swarm_ui status reports running bool", isinstance(ui_st.get("running"), bool), True)
+    check("swarm_ui status reports not running in fresh home", ui_st.get("running"), False)
+    ui_bad = json.loads(tools.handle_ui({"action": "bogus"}))
+    check("swarm_ui rejects unknown action", "error" in ui_bad, True)
+    sl_ui = json.loads(plugin._slash("ui status"))
+    check("/swarm ui status returns running=False in fresh home", sl_ui.get("running"), False)
+    sl_ui_flag = json.loads(plugin._slash("ui --status"))
+    check("/swarm ui --status works too", sl_ui_flag.get("running"), False)
+    check("/swarm help lists ui", "ui [start|stop|status]" in plugin._slash("help"), True)
+    rc, cli_ui = _run_cli(["ui", "--status"])
+    check("cli ui --status succeeds", (rc, cli_ui.get("running")), (0, False))
 
     print("plugin surface — teamwork, boost, scoping, security & Landlock RO worker")
     tw_tmp = tempfile.mkdtemp(prefix="swarm-tw-surf-")

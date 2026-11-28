@@ -29,6 +29,7 @@ provides_tools:
   - swarm_model
   - swarm_title
   - swarm_join
+  - swarm_ui
   - teamwork_init
   - teamwork_status
   - teamwork_milestone

@@ -575,6 +575,32 @@ class Board:
                             f"HEAD..{branch}"], capture_output=True, text=True)
         return int(r.stdout.strip() or 0)
 
+    @staticmethod
+    def _git_identity_args(repo: str) -> list[str]:
+        """Fallback `-c user.*` flags when git has no configured identity.
+
+        Respects local/global/system git config and GIT_AUTHOR_*/GIT_COMMITTER_*
+        environment variables; only injects defaults when unset so `land_workspace`
+        succeeds out of the box on fresh systems without global git config.
+        """
+        args: list[str] = []
+        has_name_env = bool(os.environ.get("GIT_COMMITTER_NAME") and os.environ.get("GIT_AUTHOR_NAME"))
+        has_email_env = bool(
+            (os.environ.get("GIT_COMMITTER_EMAIL") and os.environ.get("GIT_AUTHOR_EMAIL"))
+            or os.environ.get("EMAIL")
+        )
+        if not has_name_env:
+            r = subprocess.run(["git", "-C", repo, "config", "--get", "user.name"],
+                               capture_output=True, text=True)
+            if r.returncode != 0 or not r.stdout.strip():
+                args.extend(["-c", "user.name=shoal"])
+        if not has_email_env:
+            r = subprocess.run(["git", "-C", repo, "config", "--get", "user.email"],
+                               capture_output=True, text=True)
+            if r.returncode != 0 or not r.stdout.strip():
+                args.extend(["-c", "user.email=shoal@local"])
+        return args
+
     def land_workspace(self, name: str, strategy: str = "merge") -> dict:
         """Bring a worker's branch back into the coordinator's tree.
 
@@ -597,10 +623,11 @@ class Board:
             if f.returncode != 0:
                 return {"landed": False, "branch": branch, "commits": n,
                         "stderr": f.stderr.strip()[:400]}
+        ident = self._git_identity_args(repo)
         if strategy == "merge":
-            cmd = ["git", "-C", repo, "merge", "--no-edit", "--no-ff", branch]
+            cmd = ["git", "-C", repo, *ident, "merge", "--no-edit", "--no-ff", branch]
         else:
-            cmd = ["git", "-C", repo, "cherry-pick", f"{info['base_sha']}..{branch}"]
+            cmd = ["git", "-C", repo, *ident, "cherry-pick", f"{info['base_sha']}..{branch}"]
         r = subprocess.run(cmd, capture_output=True, text=True)
         if r.returncode == 0:
             # Record it: the branch may still be ahead of base_sha, but its work

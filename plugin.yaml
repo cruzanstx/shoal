@@ -23,10 +23,24 @@ provides_tools:
   - swarm_boards
   - swarm_init
   - swarm_use
+  - swarm_kill
+  - swarm_land
+  - swarm_channel
+  - swarm_model
+  - teamwork_init
+  - teamwork_status
+  - teamwork_milestone
+  - teamwork_gate
+  - boost_run
+  - scope_interview
 provides_commands:
   - swarm
+  - teamwork
+  - boost
 provides_cli_commands:
   - swarm
+  - teamwork
+  - boost
 requires_hermes: ">=0.21.5"
 optional_env:
   - name: HERMES_SWARM_ROOT

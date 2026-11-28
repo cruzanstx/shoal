@@ -576,7 +576,9 @@ class Board:
 
     def add(self, name: str, brief: str, role: str = "worker", parent: str = "coordinator",
             workspace: str = "inherit", repo: str = "", base: str = "HEAD",
-            channels: list[str] | None = None, wake_mode: str = "mentions") -> dict:
+            channels: list[str] | None = None, wake_mode: str = "mentions",
+            model: str = "", runner: str = "", readonly: bool = False,
+            writable_roots: list[str] | None = None) -> dict:
         roster = self.load()
         if name in roster["members"]:
             raise SystemExit(f"member {name!r} already exists")
@@ -604,6 +606,8 @@ class Board:
             "role": role, "state": "waiting", "wake_mode": wake_mode,
             "added_by": parent, "killed": False, "created_at": int(time.time()),
             "workspace": ws, "channels": channels,
+            "model": model, "runner": runner, "readonly": bool(readonly),
+            "writable_roots": list(writable_roots or []),
         }
         self.save(roster)
         # The brief goes on the board as an @mention: it is public by design,
@@ -648,6 +652,15 @@ class Board:
         self.drop_workspace(name)
         self.patch_member(name, killed=True, state="killed")
         return {"killed": name, "unlanded_discarded": unlanded if force else 0}
+
+    def kill_prefix(self, prefix: str, force: bool = False) -> list[dict]:
+        """Kill all live members whose name starts with `prefix`."""
+        roster = self.load()["members"]
+        results = []
+        for name, m in sorted(roster.items()):
+            if not m.get("killed") and name.startswith(prefix):
+                results.append(self.kill(name, force=force))
+        return results
 
     # -- cursors
 
@@ -1012,7 +1025,17 @@ def build_prompt(board: Board, name: str, inbox: list[dict], roster: dict) -> st
         "- Then stop. Stopping is free: you will be started again when something names you.",
         f"- Your cursor is at #{cur}. Do not re-read the board unless you need history.",
     ]
-    return "\n".join(lines)
+    prompt = "\n".join(lines)
+    try:
+        from . import teamwork as _tw
+    except ImportError:
+        try:
+            import teamwork as _tw
+        except ImportError:
+            _tw = None
+    if _tw is not None:
+        prompt = _tw.format_role_prompt(board, name, role or "worker", prompt)
+    return prompt
 
 
 def harvest_turn(board: Board, name: str) -> dict | None:
@@ -1148,6 +1171,18 @@ def _stamp_view(board: Board, name: str, last: int) -> None:
             pass
 
 
+def _build_worker_argv(board: Board, name: str, cmd: str, m_meta: dict) -> list[str]:
+    argv = shlex.split(cmd)
+    if m_meta.get("readonly"):
+        try:
+            from . import teamwork as _tw
+        except ImportError:
+            import teamwork as _tw
+        roots = list(m_meta.get("writable_roots") or []) + [board.member_dir(name)]
+        argv = _tw.wrap_landlock(argv, roots)
+    return argv
+
+
 def run_worker(board: Board, name: str, cmd_template: str, dry_run: bool = False,
                backend: str = "process") -> dict:
     if not board.ready(name):
@@ -1224,8 +1259,16 @@ def run_worker(board: Board, name: str, cmd_template: str, dry_run: bool = False
             f.write(prompt + "\n")
 
     last = max((m["seq"] for m in inbox), default=board.cursor(name))
+    m_meta = roster["members"].get(name, {})
     try:
-        cmd = cmd_template.format(name=name, prompt=prompt_path, root=board.root)
+        cmd = cmd_template.format(
+            name=name,
+            prompt=prompt_path,
+            root=board.root,
+            model=m_meta.get("model", ""),
+            runner=m_meta.get("runner", ""),
+            role=role0 or "worker",
+        )
     except Exception as exc:                     # noqa: BLE001
         # A stray brace in the template used to raise here, outside any handler,
         # and take down the entire tick -- every other member with it. One
@@ -1278,7 +1321,8 @@ def run_worker(board: Board, name: str, cmd_template: str, dry_run: bool = False
             def _persist(n: str) -> None:
                 board.patch_member(name, state="working", turn_nonce=n, turn_last=last)
 
-            nonce = tmuxrun.start_turn(board.member_dir(name), session, shlex.split(cmd),
+            argv = _build_worker_argv(board, name, cmd, m_meta)
+            nonce = tmuxrun.start_turn(board.member_dir(name), session, argv,
                                        role=role0, on_nonce=_persist)
         except (RuntimeError, ValueError, OSError, KeyError) as exc:
             # Not RuntimeError alone: `shlex.split` raises ValueError on an
@@ -1358,7 +1402,8 @@ def run_worker(board: Board, name: str, cmd_template: str, dry_run: bool = False
                 "stdout": out.strip()[-400:]}
 
     try:
-        proc = subprocess.run(shlex.split(cmd), capture_output=True, text=True,
+        argv = _build_worker_argv(board, name, cmd, m_meta)
+        proc = subprocess.run(argv, capture_output=True, text=True,
                               timeout=900, pass_fds=(lf.fileno(),))
         rc, out, err = proc.returncode, proc.stdout, proc.stderr
     except subprocess.TimeoutExpired:
@@ -1442,7 +1487,8 @@ def cmd_add(a):
     rec = b.add(a.name, a.brief, role=a.role, parent=a.parent,
                 workspace=a.workspace, repo=a.repo, base=a.base,
                 channels=[c.strip() for c in (a.channels or "").split(",") if c.strip()],
-                wake_mode=a.wake_mode)
+                wake_mode=a.wake_mode, model=a.model, runner=a.runner,
+                readonly=a.readonly)
     print(json.dumps(rec, indent=2))
 
 
@@ -2043,6 +2089,10 @@ def main():
     q.add_argument("--wake-mode", default="mentions", choices=["mentions", "all"],
                    help="mentions = only @name/@#chan/@all wakes it (default); "
                         "all = any post in its own channels wakes it")
+    q.add_argument("--model", default="", help="model identifier for this worker")
+    q.add_argument("--runner", default="", help="runner/provider identifier for this worker")
+    q.add_argument("--readonly", action="store_true",
+                   help="enforce Landlock read-only sandbox outside member_dir")
     q.set_defaults(fn=cmd_add)
     q = sub.add_parser("kill"); q.add_argument("--root", required=True); q.add_argument("--name", required=True)
     q.add_argument("--force", action="store_true", help="discard unlanded commits"); q.set_defaults(fn=cmd_kill)

@@ -83,12 +83,17 @@ print("plugin surface — registration")
 ctx = FakeCtx()
 plugin.register(ctx)
 check("all swarm tools registered", sorted(t["name"] for t in ctx.tools),
-      ["swarm_add", "swarm_board_pane", "swarm_boards", "swarm_capture",
-       "swarm_init", "swarm_post", "swarm_read", "swarm_reconcile",
-       "swarm_review", "swarm_status", "swarm_tick", "swarm_use"])
+      ["boost_run", "scope_interview", "swarm_add", "swarm_board_pane",
+       "swarm_boards", "swarm_capture", "swarm_channel", "swarm_init",
+       "swarm_kill", "swarm_land", "swarm_model", "swarm_post", "swarm_read",
+       "swarm_reconcile", "swarm_review", "swarm_status", "swarm_tick",
+       "swarm_use", "teamwork_gate", "teamwork_init", "teamwork_milestone",
+       "teamwork_status"])
 check("one toolset", {t["toolset"] for t in ctx.tools}, {"swarm"})
-check("/swarm registered", [c["name"] for c in ctx.commands], ["swarm"])
-check("hermes swarm registered", [c["name"] for c in ctx.cli], ["swarm"])
+check("/swarm, /teamwork, /boost registered",
+      [c["name"] for c in ctx.commands], ["swarm", "teamwork", "boost"])
+check("hermes swarm, teamwork, boost registered",
+      [c["name"] for c in ctx.cli], ["swarm", "teamwork", "boost"])
 check("every tool has a schema name matching its registration",
       all(t["schema"]["name"] == t["name"] for t in ctx.tools), True)
 check("every tool handler is callable", all(callable(t["handler"]) for t in ctx.tools), True)
@@ -357,6 +362,64 @@ try:
     posted = plugin._slash(f"post --text @w1 hello again")
     check("/swarm post writes to the default board or errors clearly",
           ("seq" in posted) or ("no swarm board" in posted), True)
+
+    print("plugin surface — teamwork, boost, scoping, security & Landlock RO worker")
+    tw_tmp = tempfile.mkdtemp(prefix="swarm-tw-surf-")
+    try:
+        sc0 = json.loads(tools.handle_scope_interview({"root": tw_tmp, "action": "start", "goal": "Ship v2"}))
+        check("scope_interview starts", sc0["status"], "interviewing")
+        tools.handle_scope_interview({"root": tw_tmp, "action": "answer", "key": "constraints", "value": "No regressions"})
+        tools.handle_scope_interview({"root": tw_tmp, "action": "answer", "key": "required_commands", "value": "pytest -q"})
+        tools.handle_scope_interview({"root": tw_tmp, "action": "answer", "key": "forbidden_shortcuts", "value": ""})
+        tools.handle_scope_interview({"root": tw_tmp, "action": "answer", "key": "milestones", "value": "M1 | Tests pass"})
+        locked = json.loads(tools.handle_scope_interview({"root": tw_tmp, "action": "lock"}))
+        check("scope_interview locks into teamwork", locked["locked"], True)
+
+        tw_st = json.loads(tools.handle_teamwork_status({"root": tw_tmp}))
+        check("teamwork_status sees goal", tw_st["goal"], "Ship v2")
+        check("/teamwork help lists commands", "status" in plugin._slash_teamwork("help"), True)
+        check("/boost help lists commands", "start" in plugin._slash_boost("help"), True)
+
+        m1_start = json.loads(tools.handle_teamwork_milestone({"root": tw_tmp, "action": "start", "milestone_id": "m1"}))
+        check("teamwork_milestone starts m1", m1_start["orchestrator"], "orch-m1")
+
+        # Verify added_by kill scoping via swarm_kill
+        denied = json.loads(tools.handle_kill({"root": tw_tmp, "name": "sentinel", "by": "orch-m1"}))
+        check("swarm_kill blocks orch-m1 from killing sentinel", "error" in denied, True)
+
+        # Verify model switching via swarm_model and visibility in swarm_status
+        sw_m = json.loads(tools.handle_model({"root": tw_tmp, "name": "orch-m1", "model": "opus", "runner": "anthropic"}))
+        check("swarm_model updates model", sw_m["model"], "opus")
+        st_tw = json.loads(tools.handle_status({"root": tw_tmp}))
+        orch_row = next(m for m in st_tw["members"] if m["name"] == "orch-m1")
+        check("swarm_status surfaces model & readonly", (orch_row["model"], orch_row["readonly"]), ("opus", True))
+
+        # Verify boost_run via tool handler
+        b_start = json.loads(tools.handle_boost_run({"root": tw_tmp, "action": "start", "run_id": "b1", "problem": "Fix race"}))
+        check("boost_run starts round 1", b_start["round"], 1)
+
+        # Verify kernel Landlock enforcement on a readonly=True member via run_worker
+        # Target must sit outside /tmp (landlock_ro.py always allows /tmp scratch)
+        import landlock_ro as _llmod
+        if _llmod.abi_version() >= 1:
+            ro_target = os.path.join(os.path.expanduser("~"), f".shoal-ro-probe-{os.getpid()}.txt")
+            with open(ro_target, "w") as f:
+                f.write("original\n")
+            try:
+                tw_b = engine.Board(tw_tmp)
+                tw_b.add("ro-probe", "probe readonly", role="critic", readonly=True)
+                tw_b.post("coordinator", "@ro-probe check")
+                ro_cmd = f"sh -c 'echo hacked >> {ro_target} && echo WROTE || echo DENIED'"
+                ro_res = engine.run_worker(tw_b, "ro-probe", ro_cmd, backend="process")
+                check("readonly worker ran", ro_res["started"], True)
+                check("readonly worker blocked from writing outside member_dir",
+                      open(ro_target).read(), "original\n")
+                check("readonly worker output reports DENIED", "DENIED" in ro_res.get("stdout", ""), True)
+            finally:
+                if os.path.exists(ro_target):
+                    os.remove(ro_target)
+    finally:
+        shutil.rmtree(tw_tmp, ignore_errors=True)
 finally:
     shutil.rmtree(tmp, ignore_errors=True)
     shutil.rmtree(_SWARM_HOME, ignore_errors=True)

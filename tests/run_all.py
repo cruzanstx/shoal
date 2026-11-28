@@ -7,7 +7,9 @@ import sys
 HERE = os.path.dirname(os.path.abspath(__file__))
 SUITES = ["test_protocol.py", "test_channels.py", "test_workspace.py",
           "test_concurrency.py", "test_boards.py", "test_plugin_surface.py",
-          "test_tmux_backend.py"]
+          "test_tmux_backend.py", "test_teamwork.py", "test_boost.py",
+          "test_scoping.py", "test_security_and_routing.py",
+          "test_teamwork_e2e.py"]
 
 total = 0
 for name in SUITES:

@@ -1323,6 +1323,17 @@ def _build_worker_argv(board: Board, name: str, cmd: str, m_meta: dict) -> list[
         except ImportError:
             import teamwork as _tw
         roots = list(m_meta.get("writable_roots") or []) + [board.member_dir(name)]
+        # A readonly reviewer still needs to post verdicts to its board, and when
+        # invoked via Hermes it needs write access to HERMES_HOME (locks/state.db)
+        # while the target code repository remains kernel read-only.
+        if os.path.isdir(board.root) and board.root not in roots:
+            roots.append(board.root)
+        if argv and os.path.basename(argv[0]) == "hermes":
+            hermes_home = os.path.abspath(
+                os.environ.get("HERMES_HOME") or os.path.expanduser("~/.hermes")
+            )
+            if os.path.isdir(hermes_home) and hermes_home not in roots:
+                roots.append(hermes_home)
         argv = _tw.wrap_landlock(argv, roots)
     return argv
 

@@ -1453,6 +1453,9 @@
       </div>
 
       <div class="topbar-right">
+        <span id="profilePill" class="pill mono hidden" title="Active Hermes profile"></span>
+        <span id="readonlyPill" class="pill badge-ro hidden" title="Dashboard is running in read-only mode — mutations disabled">Read-Only</span>
+        <button type="button" id="authTokenBtn" class="btn btn-sm hidden" title="Set dashboard authentication token">Token</button>
         <span id="ssePill" class="pill sse-pill offline" title="Server-Sent Events live stream status">
           <span class="dot dot-muted" id="sseDot"></span>
           <span id="sseText">Idle</span>
@@ -1558,8 +1561,12 @@
             <pre id="inspectorPre" class="inspector-pre"></pre>
           </div>
 
-          <div class="inspector-footer">
-            <div>
+          <div id="inspectorFooter" class="inspector-footer">
+            <div id="inspectorReadonlyNotice" class="hidden" style="display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:12px;color:var(--text-muted)">
+              <span class="mono">Read-only mode — member mutations disabled.</span>
+              <span class="badge badge-ro">Read-Only</span>
+            </div>
+            <div id="modelSection">
               <div class="footer-section-title">
                 <span>Switch Model / Runner</span>
                 <span id="modelHint" class="mono" style="font-weight:500;text-transform:none"></span>
@@ -1635,11 +1642,20 @@
         sseState: "offline",
         refreshTimer: null,
         modalRawText: "",
-        lastModelSyncedMember: ""
+        lastModelSyncedMember: "",
+        readonly: false,
+        hermesProfile: "",
+        authRequired: false,
+        authToken: (function () {
+          try { return sessionStorage.getItem("shoal-dashboard-token") || ""; } catch (_) { return ""; }
+        })()
       };
 
       /* -------------------- DOM refs -------------------- */
       var $boardSelect = document.getElementById("boardSelect");
+      var $profilePill = document.getElementById("profilePill");
+      var $readonlyPill = document.getElementById("readonlyPill");
+      var $authTokenBtn = document.getElementById("authTokenBtn");
       var $ssePill = document.getElementById("ssePill");
       var $sseDot = document.getElementById("sseDot");
       var $sseText = document.getElementById("sseText");
@@ -1670,6 +1686,9 @@
       var $logLinesSelect = document.getElementById("logLinesSelect");
       var $logRefreshBtn = document.getElementById("logRefreshBtn");
       var $inspectorPre = document.getElementById("inspectorPre");
+      var $inspectorFooter = document.getElementById("inspectorFooter");
+      var $inspectorReadonlyNotice = document.getElementById("inspectorReadonlyNotice");
+      var $modelSection = document.getElementById("modelSection");
       var $modelForm = document.getElementById("modelForm");
       var $modelInput = document.getElementById("modelInput");
       var $runnerInput = document.getElementById("runnerInput");
@@ -1826,10 +1845,33 @@
         }
       }
 
+      function renderServerModePills() {
+        if (state.hermesProfile) {
+          $profilePill.textContent = "profile: " + state.hermesProfile;
+          $profilePill.title = "Active Hermes profile: " + state.hermesProfile;
+          $profilePill.classList.remove("hidden");
+        } else {
+          $profilePill.classList.add("hidden");
+        }
+        $readonlyPill.classList.toggle("hidden", !state.readonly);
+        $authTokenBtn.classList.toggle("hidden", !state.authRequired);
+        $authTokenBtn.textContent = state.authToken ? "Token ✓" : "Set Token";
+      }
+
       /* -------------------- API Calls -------------------- */
+      function authHeaders(base) {
+        var hdrs = Object.assign({}, base || {});
+        if (state.authToken) hdrs["X-Shoal-Token"] = state.authToken;
+        return hdrs;
+      }
+
       function apiGet(url) {
-        return fetch(url, { cache: "no-store" }).then(function (res) {
+        return fetch(url, { cache: "no-store", headers: authHeaders() }).then(function (res) {
           return res.json().then(function (data) {
+            if (res.status === 401) {
+              state.authRequired = true;
+              renderServerModePills();
+            }
             if (!res.ok) throw new Error(data && data.error ? data.error : "HTTP " + res.status);
             return data;
           });
@@ -1839,10 +1881,14 @@
       function apiPost(url, payload) {
         return fetch(url, {
           method: "POST",
-          headers: { "Content-Type": "application/json" },
+          headers: authHeaders({ "Content-Type": "application/json" }),
           body: JSON.stringify(payload)
         }).then(function (res) {
           return res.json().then(function (data) {
+            if (res.status === 401) {
+              state.authRequired = true;
+              renderServerModePills();
+            }
             if (!res.ok) throw new Error(data && data.error ? data.error : "HTTP " + res.status);
             return data;
           });
@@ -1852,6 +1898,10 @@
       function fetchBoards(initialLoad) {
         return apiGet("/api/boards").then(function (data) {
           state.boards = Array.isArray(data.boards) ? data.boards : [];
+          if (typeof data.readonly === "boolean") state.readonly = data.readonly;
+          if (typeof data.hermes_profile === "string") state.hermesProfile = data.hermes_profile;
+          if (typeof data.auth_required === "boolean") state.authRequired = data.auth_required;
+          renderServerModePills();
           renderBoardSelect();
 
           if (initialLoad) {
@@ -2031,6 +2081,10 @@
         }
 
         var meta = snap.meta || {};
+        if (typeof meta.readonly === "boolean") state.readonly = meta.readonly;
+        if (typeof meta.hermes_profile === "string") state.hermesProfile = meta.hermes_profile;
+        if (typeof meta.auth_required === "boolean") state.authRequired = meta.auth_required;
+        renderServerModePills();
         var members = snap.members || [];
         var messages = snap.messages || [];
         var tw = snap.teamwork || { initialized: false };
@@ -2120,9 +2174,10 @@
         if (!compact && m.runner && eff) label = eff + " · " + m.runner;
         var suffix = (!explicit && eff) ? " (default)" : "";
         var cls = explicit ? "badge-model" : "badge-model-default";
+        var profileNote = state.hermesProfile ? (" · profile: " + state.hermesProfile) : "";
         var tip = explicit
           ? ("Explicit model: " + eff + (m.runner ? " via " + m.runner : ""))
-          : ("Inherited Hermes default: " + eff + (runner ? " (" + runner + ")" : ""));
+          : ("Inherited Hermes default: " + eff + (runner ? " (" + runner + ")" : "") + profileNote);
         return '<span class="badge ' + cls + '" title="' + esc(tip) + '">' + modelSvg() + ' ' + esc(label + suffix) + '</span>';
       }
 
@@ -2767,7 +2822,12 @@
           .join("");
 
         // Only mount shell once if already in feed mode so typing in post box isn't interrupted!
-        if (document.getElementById("feedStream") && document.getElementById("postForm")) {
+        var hasFeedShell = Boolean(document.getElementById("feedStream")) && (
+          state.readonly
+            ? Boolean(document.getElementById("postReadonlyBar"))
+            : Boolean(document.getElementById("postForm"))
+        );
+        if (hasFeedShell) {
           document.getElementById("feedChannelPills").innerHTML = chPills;
           var $topic = document.getElementById("feedChannelTopic");
           if (selectedChannelObj && selectedChannelObj.topic) {
@@ -2780,15 +2840,37 @@
           $stream.innerHTML = msgsHtml;
           if (state.feedAutoScroll && wasAtBottom) $stream.scrollTop = $stream.scrollHeight;
 
-          // Update channel select options without breaking chosen value
-          var $sel = document.getElementById("postChannelSelect");
-          $sel.innerHTML = chNames.map(function (c) {
-            return '<option value="' + esc(c) + '">#' + esc(c) + '</option>';
-          }).join("");
-          $sel.value = postCh;
-          document.getElementById("agentDatalist").innerHTML = datalistOpts;
+          if (!state.readonly) {
+            // Update channel select options without breaking chosen value
+            var $sel = document.getElementById("postChannelSelect");
+            $sel.innerHTML = chNames.map(function (c) {
+              return '<option value="' + esc(c) + '">#' + esc(c) + '</option>';
+            }).join("");
+            $sel.value = postCh;
+            document.getElementById("agentDatalist").innerHTML = datalistOpts;
+          }
           return;
         }
+
+        var composerHtml = state.readonly
+          ? '<div id="postReadonlyBar" class="post-bar" style="flex-direction:row;align-items:center;justify-content:space-between">' +
+              '<span class="muted mono" style="font-size:12px">Read-only mode — posting to the board is disabled.</span>' +
+              '<span class="badge badge-ro">Read-Only</span>' +
+            '</div>'
+          : '<form id="postForm" class="post-bar">' +
+              '<div class="post-bar-top">' +
+                '<span style="font-size:11.5px;font-weight:700;color:var(--text-secondary)">Post to Board</span>' +
+                '<select id="postChannelSelect" class="field-select mono" aria-label="Channel">' +
+                  chNames.map(function (c) { return '<option value="' + esc(c) + '"' + (c === postCh ? " selected" : "") + '>#' + esc(c) + '</option>'; }).join("") +
+                '</select>' +
+                '<input type="text" id="postAgentInput" class="field-input mono" list="agentDatalist" placeholder="as_agent" value="' + esc(state.draftPostAgent || "coordinator") + '" style="width:165px" aria-label="Post as agent" />' +
+                '<datalist id="agentDatalist">' + datalistOpts + '</datalist>' +
+              '</div>' +
+              '<div class="post-bar-main">' +
+                '<textarea id="postTextInput" class="field-textarea" rows="1" placeholder="Write a message... (use @name to wake a member, Enter to send, Shift+Enter for newline)">' + esc(state.draftPostText) + '</textarea>' +
+                '<button type="submit" id="postSubmitBtn" class="btn btn-primary" style="height:auto">Send</button>' +
+              '</div>' +
+            '</form>';
 
         $workspace.innerHTML =
           '<div class="feed-controls">' +
@@ -2806,20 +2888,7 @@
 
           '<div id="feedStream" class="feed-stream">' + msgsHtml + '</div>' +
 
-          '<form id="postForm" class="post-bar">' +
-            '<div class="post-bar-top">' +
-              '<span style="font-size:11.5px;font-weight:700;color:var(--text-secondary)">Post to Board</span>' +
-              '<select id="postChannelSelect" class="field-select mono" aria-label="Channel">' +
-                chNames.map(function (c) { return '<option value="' + esc(c) + '"' + (c === postCh ? " selected" : "") + '>#' + esc(c) + '</option>'; }).join("") +
-              '</select>' +
-              '<input type="text" id="postAgentInput" class="field-input mono" list="agentDatalist" placeholder="as_agent" value="' + esc(state.draftPostAgent || "coordinator") + '" style="width:165px" aria-label="Post as agent" />' +
-              '<datalist id="agentDatalist">' + datalistOpts + '</datalist>' +
-            '</div>' +
-            '<div class="post-bar-main">' +
-              '<textarea id="postTextInput" class="field-textarea" rows="1" placeholder="Write a message... (use @name to wake a member, Enter to send, Shift+Enter for newline)">' + esc(state.draftPostText) + '</textarea>' +
-              '<button type="submit" id="postSubmitBtn" class="btn btn-primary" style="height:auto">Send</button>' +
-            '</div>' +
-          '</form>';
+          composerHtml;
 
         var $newStream = document.getElementById("feedStream");
         if ($newStream) $newStream.scrollTop = $newStream.scrollHeight;
@@ -2891,9 +2960,12 @@
         $inspBadges.innerHTML = badges.join("");
 
         var effModel = memberEffectiveModel(m);
+        var defaultSuffix = state.hermesProfile
+          ? (" (Hermes default · " + state.hermesProfile + ")")
+          : " (Hermes default)";
         var modelDisp = m.model
           ? m.model
-          : (effModel ? (effModel + " (Hermes default)") : "(unset)");
+          : (effModel ? (effModel + defaultSuffix) : "(unset)");
         var runnerDisp = m.runner
           ? m.runner
           : (m.effective_runner ? (m.effective_runner + " (default)") : "(default)");
@@ -2930,22 +3002,35 @@
 
         var isWorking = !m.killed && m.state === "working";
         var isKilled = Boolean(m.killed || m.state === "killed");
-        var modelDisabled = isWorking || isKilled;
-        $modelInput.disabled = modelDisabled;
-        $runnerInput.disabled = modelDisabled;
-        $modelSubmitBtn.disabled = modelDisabled;
+        if (state.readonly) {
+          $inspectorReadonlyNotice.classList.remove("hidden");
+          $modelSection.classList.add("hidden");
+          $reconcileRow.classList.add("hidden");
+          $modelInput.disabled = true;
+          $runnerInput.disabled = true;
+          $modelSubmitBtn.disabled = true;
+          $reconcileBtn.disabled = true;
+        } else {
+          $inspectorReadonlyNotice.classList.add("hidden");
+          $modelSection.classList.remove("hidden");
+          var modelDisabled = isWorking || isKilled;
+          $modelInput.disabled = modelDisabled;
+          $runnerInput.disabled = modelDisabled;
+          $modelSubmitBtn.disabled = modelDisabled;
+          $reconcileBtn.disabled = false;
 
-        var disableTip = isWorking
-          ? "Cannot switch model/runner while member is working — wait for it to park"
-          : (isKilled ? "Member is killed" : "Switch model and/or runner");
-        $modelForm.title = disableTip;
-        $modelSubmitBtn.title = disableTip;
-        $modelHint.textContent = isWorking ? "locked while working" : (isKilled ? "killed" : "parked · editable");
-        $modelHint.style.color = isWorking ? "var(--amber)" : "var(--text-muted)";
+          var disableTip = isWorking
+            ? "Cannot switch model/runner while member is working — wait for it to park"
+            : (isKilled ? "Member is killed" : "Switch model and/or runner");
+          $modelForm.title = disableTip;
+          $modelSubmitBtn.title = disableTip;
+          $modelHint.textContent = isWorking ? "locked while working" : (isKilled ? "killed" : "parked · editable");
+          $modelHint.style.color = isWorking ? "var(--amber)" : "var(--text-muted)";
 
-        // Reconcile button shown when working or paused
-        var canReconcile = !isKilled && (m.state === "working" || m.state === "paused");
-        $reconcileRow.classList.toggle("hidden", !canReconcile);
+          // Reconcile button shown when working or paused
+          var canReconcile = !isKilled && (m.state === "working" || m.state === "paused");
+          $reconcileRow.classList.toggle("hidden", !canReconcile);
+        }
       }
 
       function renderInspectorBody() {
@@ -2980,7 +3065,7 @@
       /* -------------------- Actions -------------------- */
       function handlePostSubmit(ev) {
         ev.preventDefault();
-        if (!state.currentRoot) return;
+        if (state.readonly || !state.currentRoot) return;
         var $ch = document.getElementById("postChannelSelect");
         var $ag = document.getElementById("postAgentInput");
         var $tx = document.getElementById("postTextInput");
@@ -3010,6 +3095,7 @@
 
       function handleModelSubmit(ev) {
         ev.preventDefault();
+        if (state.readonly) return;
         var m = state.selectedMember ? findMember(state.selectedMember) : null;
         if (!m || !state.currentRoot) return;
         var modelVal = $modelInput.value.trim();
@@ -3039,6 +3125,7 @@
       }
 
       function handleReconcile() {
+        if (state.readonly) return;
         var m = state.selectedMember ? findMember(state.selectedMember) : null;
         if (!m || !state.currentRoot) return;
         $reconcileBtn.disabled = true;
@@ -3075,6 +3162,17 @@
 
       $refreshBtn.addEventListener("click", manualRefresh);
       $themeBtn.addEventListener("click", toggleTheme);
+      $authTokenBtn.addEventListener("click", function () {
+        var next = window.prompt("Enter Shoal dashboard auth token (leave empty to clear):", state.authToken || "");
+        if (next === null) return;
+        state.authToken = next.trim();
+        try {
+          if (state.authToken) sessionStorage.setItem("shoal-dashboard-token", state.authToken);
+          else sessionStorage.removeItem("shoal-dashboard-token");
+        } catch (_) {}
+        renderServerModePills();
+        fetchBoards(true);
+      });
 
       // Workspace tabs
       document.querySelectorAll(".tab-btn").forEach(function (btn) {

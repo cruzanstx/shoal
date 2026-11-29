@@ -131,7 +131,7 @@ def _slash(raw_args: str) -> str:
                 "  capture NAME            tail of a member's last turn\n"
                 "  attach NAME             tmux command to watch a member\n"
                 "  watch                   render the board once\n"
-                "  ui [start|stop|status] [--port N] [--host H] [--root R]")
+                "  ui [start|stop|status] [--port N] [--host H] [--root R] [--profile P] [--readonly] [--auth-token T]")
     cmd, rest = argv[0], argv[1:]
     root = "" if (rest and rest[0].startswith("--")) else (rest[0] if rest else "")
     try:
@@ -261,6 +261,12 @@ def _slash(raw_args: str) -> str:
                 ui_args["host"] = _arg(rest, "--host", dashboard.DEFAULT_HOST)
             if _has(rest, "--root"):
                 ui_args["root"] = _arg(rest, "--root", "")
+            if _has(rest, "--profile"):
+                ui_args["profile"] = _arg(rest, "--profile", "")
+            if _has(rest, "--readonly"):
+                ui_args["readonly"] = True
+            if _has(rest, "--auth-token"):
+                ui_args["auth_token"] = _arg(rest, "--auth-token", "")
             return tools.handle_ui(ui_args, session_id=sid)
         return f"unknown /swarm command {cmd!r}; try /swarm help"
     except (IndexError, ValueError, SystemExit) as exc:
@@ -301,6 +307,9 @@ def _cli_setup(p) -> None:
                    help="dashboard bind host for `ui`")
     p.add_argument("--stop", action="store_true", help="stop the background dashboard (`ui`)")
     p.add_argument("--foreground", action="store_true", help="run dashboard in foreground (`ui`)")
+    p.add_argument("--profile", default=None, help="named Hermes profile for default model lookup (`ui`)")
+    p.add_argument("--readonly", action="store_true", help="disable POST mutations on dashboard (`ui`)")
+    p.add_argument("--auth-token", default=None, help="require auth token on dashboard (`ui`)")
 
 
 def _cli(args) -> int:
@@ -360,14 +369,31 @@ def _cli(args) -> int:
             print(tools.handle_ui({"action": "status"})); return 0
         if args.foreground:
             extra = [root] if root else None
-            dashboard.serve_forever(host=args.host, port=args.port, extra_roots=extra)
+            try:
+                dashboard.serve_forever(
+                    host=args.host,
+                    port=args.port,
+                    extra_roots=extra,
+                    readonly=args.readonly,
+                    auth_token=args.auth_token,
+                    profile=args.profile,
+                )
+            except ValueError as exc:
+                print(json.dumps({"error": str(exc)}), flush=True)
+                return 2
             return 0
-        print(tools.handle_ui({
+        ui_req = {
             "action": "start",
             "host": args.host,
             "port": args.port,
             "root": root,
-        }))
+            "readonly": args.readonly,
+        }
+        if args.profile is not None:
+            ui_req["profile"] = args.profile
+        if args.auth_token is not None:
+            ui_req["auth_token"] = args.auth_token
+        print(tools.handle_ui(ui_req))
         return 0
     print(f"unknown subcommand {sub!r}", flush=True)
     return 2

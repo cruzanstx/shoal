@@ -21,6 +21,8 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import hmac
+import ipaddress
 import json
 import os
 import signal
@@ -67,6 +69,62 @@ MAX_BRIEF_BYTES = 128 * 1024
 SSE_POLL_SECONDS = 0.5
 SSE_KEEPALIVE_SECONDS = 15.0
 LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
+AUTH_TOKEN_ENV = "SHOAL_DASHBOARD_TOKEN"
+HERMES_PROFILE_ENV = "HERMES_PROFILE"
+
+
+def _is_loopback_host(host: str) -> bool:
+    """Return True only when *host* resolves to a loopback interface."""
+    raw = (host or "").strip()
+    if not raw:
+        return False
+    if raw.startswith("[") and raw.endswith("]"):
+        raw = raw[1:-1].strip()
+    low = raw.lower()
+    if low in LOOPBACK_HOSTS:
+        return True
+    try:
+        return ipaddress.ip_address(raw).is_loopback
+    except ValueError:
+        return False
+
+
+def _resolve_auth_token(auth_token: str | None = None) -> str:
+    if auth_token is not None:
+        return str(auth_token).strip()
+    return (os.environ.get(AUTH_TOKEN_ENV) or "").strip()
+
+
+def _validate_profile_name(profile: str) -> str:
+    clean = (profile or "").strip()
+    if not clean:
+        return ""
+    if "/" in clean or "\\" in clean or ".." in clean or "\x00" in clean:
+        raise ValueError(f"invalid Hermes profile name: {clean!r}")
+    return clean
+
+
+def _resolve_hermes_profile(profile: str | None = None) -> str:
+    if profile is not None:
+        return _validate_profile_name(str(profile))
+    return _validate_profile_name(os.environ.get(HERMES_PROFILE_ENV) or "")
+
+
+def validate_bind_security(
+    host: str,
+    *,
+    readonly: bool = False,
+    auth_token: str = "",
+) -> None:
+    """Refuse non-loopback binds unless --readonly or --auth-token is enabled."""
+    if _is_loopback_host(host):
+        return
+    if readonly or (auth_token or "").strip():
+        return
+    raise ValueError(
+        f"refusing to bind non-loopback host {host!r} without --readonly or "
+        f"--auth-token (or {AUTH_TOKEN_ENV} env var)"
+    )
 
 
 # ------------------------------------------------------------------ path helpers
@@ -242,12 +300,8 @@ def list_all_boards(extra_roots: list[str] | None = None) -> dict[str, Any]:
     return {"boards": result, "default_root": default_root}
 
 
-def _read_hermes_default_model() -> tuple[str, str]:
-    """Read default (model, provider) from ${HERMES_HOME:-~/.hermes}/config.yaml (stdlib only)."""
-    hermes_home = os.path.abspath(
-        os.path.expanduser(os.environ.get("HERMES_HOME") or "~/.hermes")
-    )
-    cfg_path = os.path.join(hermes_home, "config.yaml")
+def _parse_hermes_config_yaml(cfg_path: str) -> tuple[str, str]:
+    """Parse default (model, provider) from a Hermes config.yaml (stdlib only)."""
     if not os.path.isfile(cfg_path):
         return "", ""
     default_model = ""
@@ -264,7 +318,6 @@ def _read_hermes_default_model() -> tuple[str, str]:
                     continue
                 if not in_model:
                     continue
-                # Strip inline comment outside quotes
                 line = stripped
                 if ":" not in line:
                     continue
@@ -284,6 +337,38 @@ def _read_hermes_default_model() -> tuple[str, str]:
     except OSError:
         return "", ""
     return default_model, default_provider
+
+
+def _read_hermes_default_model(profile: str | None = None) -> tuple[str, str]:
+    """Read default (model, provider) from a named Hermes profile or default config.yaml.
+
+    Lookup order:
+      1. If *profile* (or ``HERMES_PROFILE``) is set:
+         ``${HERMES_HOME:-~/.hermes}/profiles/<profile>/config.yaml``
+         (and sibling profile dir if ``HERMES_HOME`` already points into ``.../profiles/<other>``)
+      2. Fallback: ``${HERMES_HOME:-~/.hermes}/config.yaml``
+    """
+    hermes_home = os.path.abspath(
+        os.path.expanduser(os.environ.get("HERMES_HOME") or "~/.hermes")
+    )
+    try:
+        active_profile = _resolve_hermes_profile(profile)
+    except ValueError:
+        active_profile = ""
+
+    candidates: list[str] = []
+    if active_profile:
+        candidates.append(os.path.join(hermes_home, "profiles", active_profile, "config.yaml"))
+        if os.path.basename(os.path.dirname(hermes_home)) == "profiles":
+            candidates.append(os.path.join(os.path.dirname(hermes_home), active_profile, "config.yaml"))
+    candidates.append(os.path.join(hermes_home, "config.yaml"))
+
+    for cfg_path in candidates:
+        if os.path.isfile(cfg_path):
+            model, provider = _parse_hermes_config_yaml(cfg_path)
+            if model or provider:
+                return model, provider
+    return "", ""
 
 
 def _tmux_hints(root: str, name: str, role: str, has_tmux_bin: bool) -> tuple[str, str]:
@@ -356,7 +441,13 @@ def _build_teamwork_snapshot(b: engine.Board) -> dict[str, Any]:
     }
 
 
-def build_board_snapshot(root: str) -> dict[str, Any]:
+def build_board_snapshot(
+    root: str,
+    *,
+    profile: str | None = None,
+    readonly: bool = False,
+    auth_required: bool = False,
+) -> dict[str, Any]:
     """Build the full JSON snapshot for `GET /api/board`."""
     norm = _norm_root(root)
     if not boards.has_board(norm):
@@ -394,7 +485,11 @@ def build_board_snapshot(root: str) -> dict[str, Any]:
         })
 
     # Enrich members with brief, fork_context, turn log presence, tmux hints, effective model
-    default_model, default_provider = _read_hermes_default_model()
+    try:
+        active_profile = _resolve_hermes_profile(profile)
+    except ValueError:
+        active_profile = ""
+    default_model, default_provider = _read_hermes_default_model(profile=active_profile)
     has_tmux_bin = bool(tmuxrun is not None and tmuxrun.has_tmux())
     members_out: list[dict[str, Any]] = []
     for m in status["members"]:
@@ -439,6 +534,9 @@ def build_board_snapshot(root: str) -> dict[str, Any]:
             "idle": status.get("idle") or {},
             "default_model": default_model,
             "default_provider": default_provider,
+            "hermes_profile": active_profile,
+            "readonly": bool(readonly),
+            "auth_required": bool(auth_required),
         },
         "members": members_out,
         "messages": messages_out,
@@ -578,6 +676,26 @@ def _check_local_origin(headers: Any) -> tuple[bool, str]:
         if hostname not in LOOPBACK_HOSTS:
             return False, f"forbidden Host header {host_hdr!r}; localhost only"
 
+    return True, ""
+
+
+def _check_auth_token(headers: Any, expected_token: str) -> tuple[bool, str]:
+    """Validate Authorization: Bearer <token> or X-Shoal-Token: <token>."""
+    supplied = ""
+    auth_hdr = (headers.get("Authorization") or "").strip()
+    if auth_hdr:
+        parts = auth_hdr.split(None, 1)
+        if len(parts) == 2 and parts[0].lower() == "bearer":
+            supplied = parts[1].strip()
+    if not supplied:
+        supplied = (headers.get("X-Shoal-Token") or "").strip()
+    if not supplied:
+        return (
+            False,
+            "authentication required: provide Authorization: Bearer <token> or X-Shoal-Token header",
+        )
+    if not hmac.compare_digest(supplied, expected_token):
+        return False, "invalid authentication token"
     return True, ""
 
 
@@ -731,8 +849,22 @@ class DashboardServer(ThreadingHTTPServer):
         self,
         server_address: tuple[str, int],
         extra_roots: list[str] | None = None,
+        *,
+        readonly: bool = False,
+        auth_token: str | None = None,
+        profile: str | None = None,
     ):
         self.extra_roots: list[str] = list(extra_roots or [])
+        self.readonly: bool = bool(readonly)
+        self.auth_token: str = _resolve_auth_token(auth_token)
+        self.profile: str = _resolve_hermes_profile(profile)
+        self.bind_host: str = str(server_address[0])
+        self.is_loopback: bool = _is_loopback_host(self.bind_host)
+        validate_bind_security(
+            self.bind_host,
+            readonly=self.readonly,
+            auth_token=self.auth_token,
+        )
         self.stop_event = threading.Event()
         super().__init__(server_address, DashboardHandler)
 
@@ -749,12 +881,19 @@ class DashboardHandler(BaseHTTPRequestHandler):
         if os.environ.get("HERMES_SWARM_DASHBOARD_DEBUG"):
             super().log_message(format, *args)
 
-    def _send_json(self, status: int, data: Any) -> None:
+    def _send_json(
+        self,
+        status: int,
+        data: Any,
+        extra_headers: dict[str, str] | None = None,
+    ) -> None:
         body = json.dumps(data, ensure_ascii=False).encode("utf-8")
         self.send_response(int(status))
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
+        for k, v in (extra_headers or {}).items():
+            self.send_header(k, v)
         self.end_headers()
         self.wfile.write(body)
 
@@ -765,6 +904,20 @@ class DashboardHandler(BaseHTTPRequestHandler):
         self.send_header("Cache-Control", "no-cache")
         self.end_headers()
         self.wfile.write(content)
+
+    def _require_auth_if_needed(self, *, is_mutation: bool) -> bool:
+        if not self.server.auth_token:
+            return True
+        if is_mutation or not self.server.is_loopback:
+            ok, err_msg = _check_auth_token(self.headers, self.server.auth_token)
+            if not ok:
+                self._send_json(
+                    HTTPStatus.UNAUTHORIZED,
+                    {"error": err_msg},
+                    extra_headers={"WWW-Authenticate": 'Bearer realm="shoal-dashboard"'},
+                )
+                return False
+        return True
 
     def _resolve_query_root(self, query: dict[str, list[str]]) -> str:
         raw = (query.get("root") or [""])[0].strip()
@@ -794,8 +947,16 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 self._send_html(HTTPStatus.OK, fallback)
             return
 
+        if path.startswith("/api/"):
+            if not self._require_auth_if_needed(is_mutation=False):
+                return
+
         if path == "/api/boards":
-            self._send_json(HTTPStatus.OK, list_all_boards(self.server.extra_roots))
+            payload = list_all_boards(self.server.extra_roots)
+            payload["readonly"] = self.server.readonly
+            payload["hermes_profile"] = self.server.profile
+            payload["auth_required"] = bool(self.server.auth_token)
+            self._send_json(HTTPStatus.OK, payload)
             return
 
         if path == "/api/board":
@@ -804,7 +965,12 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 self._send_json(HTTPStatus.NOT_FOUND, {"error": "no swarm boards found"})
                 return
             try:
-                snap = build_board_snapshot(root)
+                snap = build_board_snapshot(
+                    root,
+                    profile=self.server.profile,
+                    readonly=self.server.readonly,
+                    auth_required=bool(self.server.auth_token),
+                )
             except FileNotFoundError as exc:
                 self._send_json(HTTPStatus.NOT_FOUND, {"error": str(exc)})
                 return
@@ -878,13 +1044,24 @@ class DashboardHandler(BaseHTTPRequestHandler):
             return
 
     def do_POST(self) -> None:
-        ok, err_msg = _check_local_origin(self.headers)
-        if not ok:
-            self._send_json(HTTPStatus.FORBIDDEN, {"error": err_msg})
-            return
-
         parsed = urllib.parse.urlparse(self.path)
         path = parsed.path
+
+        if self.server.readonly:
+            self._send_json(
+                HTTPStatus.FORBIDDEN,
+                {"error": "dashboard is running in read-only mode"},
+            )
+            return
+
+        if self.server.is_loopback:
+            ok, err_msg = _check_local_origin(self.headers)
+            if not ok:
+                self._send_json(HTTPStatus.FORBIDDEN, {"error": err_msg})
+                return
+
+        if not self._require_auth_if_needed(is_mutation=True):
+            return
 
         if path not in ("/api/post", "/api/reconcile", "/api/model"):
             self._send_json(HTTPStatus.NOT_FOUND, {"error": f"unknown route: {path}"})
@@ -925,9 +1102,19 @@ def create_server(
     host: str = DEFAULT_HOST,
     port: int = DEFAULT_PORT,
     extra_roots: list[str] | None = None,
+    *,
+    readonly: bool = False,
+    auth_token: str | None = None,
+    profile: str | None = None,
 ) -> DashboardServer:
     """Create a configured `DashboardServer` (handy for in-process tests on port 0)."""
-    return DashboardServer((host, int(port)), extra_roots=extra_roots)
+    return DashboardServer(
+        (host, int(port)),
+        extra_roots=extra_roots,
+        readonly=readonly,
+        auth_token=auth_token,
+        profile=profile,
+    )
 
 
 # ------------------------------------------------------------------ lifecycle helpers
@@ -955,11 +1142,26 @@ def _pid_alive(pid: int | None) -> bool:
     return True
 
 
-def _http_healthy(url: str, timeout: float = 1.5) -> bool:
+def _http_healthy(
+    url: str,
+    timeout: float = 1.5,
+    *,
+    auth_token: str = "",
+    allow_auth_401: bool = False,
+) -> bool:
+    headers: dict[str, str] = {}
+    if auth_token:
+        headers["X-Shoal-Token"] = auth_token
     try:
-        req = urllib.request.Request(f"{url.rstrip('/')}/api/boards", method="GET")
+        req = urllib.request.Request(
+            f"{url.rstrip('/')}/api/boards",
+            headers=headers,
+            method="GET",
+        )
         with urllib.request.urlopen(req, timeout=timeout) as resp:
             return int(resp.status) == 200
+    except urllib.error.HTTPError as exc:
+        return bool(allow_auth_401 and int(exc.code) == int(HTTPStatus.UNAUTHORIZED))
     except (urllib.error.URLError, OSError, ValueError):
         return False
 
@@ -986,13 +1188,21 @@ def server_status() -> dict[str, Any]:
     if not isinstance(pid, int) or not _pid_alive(pid):
         _remove_state_if_pid(pid if isinstance(pid, int) else None)
         return {"running": False, "url": "", "pid": None}
-    if url and _http_healthy(url):
+    auth_required = bool(st.get("auth_required"))
+    if url and _http_healthy(
+        url,
+        auth_token=_resolve_auth_token(),
+        allow_auth_401=auth_required,
+    ):
         return {
             "running": True,
             "url": url,
             "pid": pid,
             "host": str(st.get("host") or DEFAULT_HOST),
             "port": int(st.get("port") or DEFAULT_PORT),
+            "readonly": bool(st.get("readonly")),
+            "auth_required": auth_required,
+            "hermes_profile": str(st.get("hermes_profile") or ""),
         }
     return {"running": False, "url": url, "pid": pid}
 
@@ -1001,14 +1211,26 @@ def start_server(
     host: str = DEFAULT_HOST,
     port: int = DEFAULT_PORT,
     extra_roots: list[str] | None = None,
+    *,
+    readonly: bool = False,
+    auth_token: str | None = None,
+    profile: str | None = None,
 ) -> dict[str, Any]:
     """Start detached `dashboard.py --serve` or reuse an already-running instance."""
+    resolved_token = _resolve_auth_token(auth_token)
+    active_profile = _resolve_hermes_profile(profile)
+    validate_bind_security(host, readonly=readonly, auth_token=resolved_token)
+
     norm_roots = [_norm_root(r) for r in (extra_roots or []) if r and str(r).strip()]
     existing = server_status()
     if existing.get("running"):
+        st = _read_json(_state_file()) or {}
         same_bind = (
             existing.get("host") == host
             and (int(port) == 0 or existing.get("port") == int(port))
+            and bool(st.get("readonly")) == bool(readonly)
+            and bool(st.get("auth_required")) == bool(resolved_token)
+            and str(st.get("hermes_profile") or "") == active_profile
         )
         if same_bind and not norm_roots:
             return {
@@ -1018,7 +1240,6 @@ def start_server(
                 "reused": True,
             }
         # Also reuse if same bind and all requested extra_roots are already pinned
-        st = _read_json(_state_file()) or {}
         cur_roots = set(st.get("extra_roots") or [])
         if same_bind and set(norm_roots).issubset(cur_roots):
             return {
@@ -1037,8 +1258,18 @@ def start_server(
         "--port",
         str(int(port)),
     ]
+    if readonly:
+        cmd.append("--readonly")
+    if active_profile:
+        cmd.extend(["--profile", active_profile])
     for r in norm_roots:
         cmd.extend(["--root", r])
+
+    env = os.environ.copy()
+    if resolved_token:
+        env[AUTH_TOKEN_ENV] = resolved_token
+    elif auth_token is not None:
+        env.pop(AUTH_TOKEN_ENV, None)
 
     os.makedirs(_swarm_home(), exist_ok=True)
     log_fh = open(_log_file(), "a", encoding="utf-8")
@@ -1048,7 +1279,7 @@ def start_server(
             stdin=subprocess.DEVNULL,
             stdout=log_fh,
             stderr=log_fh,
-            env=os.environ.copy(),
+            env=env,
             start_new_session=True,
             close_fds=True,
         )
@@ -1066,7 +1297,7 @@ def start_server(
         st = _read_json(_state_file())
         if isinstance(st, dict) and st.get("pid") == proc.pid and st.get("url"):
             bound_url = str(st["url"])
-            if _http_healthy(bound_url, timeout=0.8):
+            if _http_healthy(bound_url, timeout=0.8, auth_token=resolved_token):
                 return {
                     "running": True,
                     "url": bound_url,
@@ -1075,7 +1306,7 @@ def start_server(
                 }
         elif int(port) != 0:
             candidate = f"http://{host}:{int(port)}"
-            if _http_healthy(candidate, timeout=0.5):
+            if _http_healthy(candidate, timeout=0.5, auth_token=resolved_token):
                 return {
                     "running": True,
                     "url": candidate,
@@ -1135,10 +1366,20 @@ def serve_forever(
     extra_roots: list[str] | None = None,
     *,
     write_state: bool = True,
+    readonly: bool = False,
+    auth_token: str | None = None,
+    profile: str | None = None,
 ) -> None:
     """Run the HTTP + SSE server in the foreground until interrupted."""
     norm_roots = [_norm_root(r) for r in (extra_roots or []) if r and str(r).strip()]
-    srv = create_server(host=host, port=port, extra_roots=norm_roots)
+    srv = create_server(
+        host=host,
+        port=port,
+        extra_roots=norm_roots,
+        readonly=readonly,
+        auth_token=auth_token,
+        profile=profile,
+    )
     actual_host, actual_port = srv.server_address[0], srv.server_address[1]
     url = f"http://{actual_host}:{actual_port}"
 
@@ -1151,6 +1392,9 @@ def serve_forever(
                 "port": actual_port,
                 "url": url,
                 "extra_roots": norm_roots,
+                "readonly": srv.readonly,
+                "auth_required": bool(srv.auth_token),
+                "hermes_profile": srv.profile,
                 "started_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
             },
         )
@@ -1185,6 +1429,21 @@ def main(argv: list[str] | None = None) -> int:
         default=[],
         help="Extra board root directory to pin in the dashboard (repeatable)",
     )
+    parser.add_argument(
+        "--profile",
+        default=None,
+        help=f"Named Hermes profile for default model lookup (or {HERMES_PROFILE_ENV} env var)",
+    )
+    parser.add_argument(
+        "--readonly",
+        action="store_true",
+        help="Disable all POST /api/* mutations (returns HTTP 403)",
+    )
+    parser.add_argument(
+        "--auth-token",
+        default=None,
+        help=f"Require Bearer / X-Shoal-Token auth (or {AUTH_TOKEN_ENV} env var)",
+    )
     parser.add_argument("--serve", action="store_true", help="Run HTTP server in the foreground")
     parser.add_argument("--stop", action="store_true", help="Stop background dashboard server")
     parser.add_argument("--status", action="store_true", help="Print background dashboard server status")
@@ -1197,7 +1456,18 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps(server_status(), indent=2))
         return 0
 
-    serve_forever(host=args.host, port=args.port, extra_roots=args.root)
+    try:
+        serve_forever(
+            host=args.host,
+            port=args.port,
+            extra_roots=args.root,
+            readonly=args.readonly,
+            auth_token=args.auth_token,
+            profile=args.profile,
+        )
+    except ValueError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
     return 0
 
 

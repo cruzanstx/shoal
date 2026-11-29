@@ -242,6 +242,50 @@ def list_all_boards(extra_roots: list[str] | None = None) -> dict[str, Any]:
     return {"boards": result, "default_root": default_root}
 
 
+def _read_hermes_default_model() -> tuple[str, str]:
+    """Read default (model, provider) from ${HERMES_HOME:-~/.hermes}/config.yaml (stdlib only)."""
+    hermes_home = os.path.abspath(
+        os.path.expanduser(os.environ.get("HERMES_HOME") or "~/.hermes")
+    )
+    cfg_path = os.path.join(hermes_home, "config.yaml")
+    if not os.path.isfile(cfg_path):
+        return "", ""
+    default_model = ""
+    default_provider = ""
+    in_model = False
+    try:
+        with open(cfg_path, encoding="utf-8", errors="replace") as f:
+            for raw in f:
+                stripped = raw.strip()
+                if not stripped or stripped.startswith("#"):
+                    continue
+                if not raw[0].isspace():
+                    in_model = stripped.startswith("model:")
+                    continue
+                if not in_model:
+                    continue
+                # Strip inline comment outside quotes
+                line = stripped
+                if ":" not in line:
+                    continue
+                key, val = line.split(":", 1)
+                key = key.strip()
+                val = val.strip()
+                if val.startswith(('"', "'")):
+                    q = val[0]
+                    end = val.find(q, 1)
+                    val = val[1:end] if end > 0 else val.strip(q)
+                else:
+                    val = val.split("#", 1)[0].strip()
+                if key in ("default", "model") and val and not default_model:
+                    default_model = val
+                elif key == "provider" and val and not default_provider:
+                    default_provider = val
+    except OSError:
+        return "", ""
+    return default_model, default_provider
+
+
 def _tmux_hints(root: str, name: str, role: str, has_tmux_bin: bool) -> tuple[str, str]:
     if not has_tmux_bin or tmuxrun is None:
         return "", ""
@@ -349,7 +393,8 @@ def build_board_snapshot(root: str) -> dict[str, Any]:
             "subscribers": subs,
         })
 
-    # Enrich members with brief, fork_context, turn log presence, tmux hints
+    # Enrich members with brief, fork_context, turn log presence, tmux hints, effective model
+    default_model, default_provider = _read_hermes_default_model()
     has_tmux_bin = bool(tmuxrun is not None and tmuxrun.has_tmux())
     members_out: list[dict[str, Any]] = []
     for m in status["members"]:
@@ -359,6 +404,11 @@ def build_board_snapshot(root: str) -> dict[str, Any]:
         fork_path = os.path.join(md, "fork_context.md")
         log_path = os.path.join(md, "turn.log")
         session, attach = _tmux_hints(b.root, m["name"], m.get("role", ""), has_tmux_bin)
+        explicit_model = str(entry.get("model") or "").strip()
+        explicit_runner = str(entry.get("runner") or "").strip()
+        entry["effective_model"] = explicit_model or default_model
+        entry["effective_runner"] = explicit_runner or default_provider
+        entry["model_source"] = "member" if explicit_model else ("default" if default_model else "unset")
         entry["brief"] = _read_text(brief_path) if os.path.isfile(brief_path) else ""
         entry["fork_context"] = _read_text(fork_path) if os.path.isfile(fork_path) else ""
         entry["has_turn_log"] = os.path.isfile(log_path)
@@ -387,6 +437,8 @@ def build_board_snapshot(root: str) -> dict[str, Any]:
             "head": int(status.get("head") or 0),
             "channels": channels_out,
             "idle": status.get("idle") or {},
+            "default_model": default_model,
+            "default_provider": default_provider,
         },
         "members": members_out,
         "messages": messages_out,

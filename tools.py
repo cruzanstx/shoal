@@ -565,6 +565,9 @@ SWARM_UI = {
             "port": {"type": "integer", "description": "Port to bind (default: 8765)"},
             "host": {"type": "string", "description": "Host interface to bind (default: 127.0.0.1)"},
             "root": {"type": "string", "description": "Optional extra board root path to pin in the dashboard"},
+            "profile": {"type": "string", "description": "Optional named Hermes profile for default model lookup"},
+            "readonly": {"type": "boolean", "description": "Disable all POST /api/* mutations (required for unauthenticated non-loopback binds)"},
+            "auth_token": {"type": "string", "description": "Require Bearer / X-Shoal-Token auth on mutations and non-loopback API routes"},
         },
     },
 }
@@ -1168,6 +1171,9 @@ def handle_ui(args: dict, **kw) -> str:
     host = (args.get("host") or dashboard.DEFAULT_HOST).strip() or dashboard.DEFAULT_HOST
     raw_port = args.get("port")
     root = (args.get("root") or "").strip()
+    readonly = bool(args.get("readonly"))
+    auth_token = args.get("auth_token") if "auth_token" in args else None
+    profile = args.get("profile") if "profile" in args else None
     try:
         if action == "status":
             return json.dumps(dashboard.server_status(), indent=2)
@@ -1177,7 +1183,14 @@ def handle_ui(args: dict, **kw) -> str:
             port = dashboard.DEFAULT_PORT if raw_port is None else int(raw_port)
             extra_roots = [root] if root else None
             return json.dumps(
-                dashboard.start_server(host=host, port=port, extra_roots=extra_roots),
+                dashboard.start_server(
+                    host=host,
+                    port=port,
+                    extra_roots=extra_roots,
+                    readonly=readonly,
+                    auth_token=auth_token,
+                    profile=profile,
+                ),
                 indent=2,
             )
         return _err(f"unknown swarm_ui action {action!r}; use start, stop, or status")

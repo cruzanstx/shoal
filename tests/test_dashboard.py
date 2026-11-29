@@ -478,6 +478,268 @@ try:
     stopped_again = dashboard.stop_server()
     check("second stop_server idempotent stopped=False", stopped_again["stopped"], False)
 
+    # =========================================================================
+    # 8. Hermes named profile config resolution
+    # =========================================================================
+    print("Hermes profile detection — --profile, HERMES_PROFILE, fallback & validation")
+    fake_hermes = os.path.join(TMP, "fake_hermes")
+    os.makedirs(os.path.join(fake_hermes, "profiles", "rea"), exist_ok=True)
+    os.makedirs(os.path.join(fake_hermes, "profiles", "empty"), exist_ok=True)
+    with open(os.path.join(fake_hermes, "config.yaml"), "w", encoding="utf-8") as f:
+        f.write("model:\n  default: base-model-v1\n  provider: base-provider\n")
+    with open(os.path.join(fake_hermes, "profiles", "rea", "config.yaml"), "w", encoding="utf-8") as f:
+        f.write("model:\n  default: qwen/rea-profile-model\n  provider: lmstudio\n")
+    with open(os.path.join(fake_hermes, "profiles", "empty", "config.yaml"), "w", encoding="utf-8") as f:
+        f.write("# no model configured here\n")
+
+    old_hermes_home = os.environ.get("HERMES_HOME")
+    old_hermes_profile = os.environ.get("HERMES_PROFILE")
+    old_dash_token = os.environ.get("SHOAL_DASHBOARD_TOKEN")
+    try:
+        os.environ["HERMES_HOME"] = fake_hermes
+        os.environ.pop("HERMES_PROFILE", None)
+        os.environ.pop("SHOAL_DASHBOARD_TOKEN", None)
+
+        check("default config without profile",
+              dashboard._read_hermes_default_model(), ("base-model-v1", "base-provider"))
+        check("explicit profile=rea reads profile config",
+              dashboard._read_hermes_default_model(profile="rea"), ("qwen/rea-profile-model", "lmstudio"))
+        check("missing profile falls back to base config",
+              dashboard._read_hermes_default_model(profile="nonexistent"), ("base-model-v1", "base-provider"))
+        check("empty profile config falls back to base config",
+              dashboard._read_hermes_default_model(profile="empty"), ("base-model-v1", "base-provider"))
+
+        os.environ["HERMES_PROFILE"] = "rea"
+        check("HERMES_PROFILE env var resolves profile config",
+              dashboard._read_hermes_default_model(), ("qwen/rea-profile-model", "lmstudio"))
+        os.environ.pop("HERMES_PROFILE", None)
+
+        # Invalid profile name rejected
+        bad_prof_err = False
+        try:
+            dashboard.create_server(host="127.0.0.1", port=0, profile="../escape")
+        except ValueError:
+            bad_prof_err = True
+        check("invalid profile name rejected with ValueError", bad_prof_err, True)
+
+        # Profile surfaced in /api/boards and /api/board
+        srv_prof = dashboard.create_server(host="127.0.0.1", port=0, extra_roots=[bb.root], profile="rea")
+        prof_url = f"http://127.0.0.1:{srv_prof.server_address[1]}"
+        t_prof = threading.Thread(target=srv_prof.serve_forever, kwargs={"poll_interval": 0.1}, daemon=True)
+        t_prof.start()
+        try:
+            code, bdata = http_json(prof_url, "/api/boards")
+            check("profile server /api/boards 200", code, 200)
+            check("profile server /api/boards surfaces hermes_profile", bdata.get("hermes_profile"), "rea")
+            qb_prof = urllib.parse.urlencode({"root": bb.root})
+            code, psnap = http_json(prof_url, f"/api/board?{qb_prof}")
+            check("profile server /api/board 200", code, 200)
+            check("profile server meta.hermes_profile", psnap["meta"]["hermes_profile"], "rea")
+            check("profile server meta.default_model", psnap["meta"]["default_model"], "qwen/rea-profile-model")
+            check("profile server meta.default_provider", psnap["meta"]["default_provider"], "lmstudio")
+            solo_m = {m["name"]: m for m in psnap["members"]}["solo"]
+            check("profile server member inherits profile model", solo_m["effective_model"], "qwen/rea-profile-model")
+        finally:
+            srv_prof.shutdown()
+            srv_prof.server_close()
+            t_prof.join(timeout=3.0)
+
+        # =====================================================================
+        # 9. Non-loopback bind guard
+        # =====================================================================
+        print("Non-loopback bind guard — refuses unprotected LAN/0.0.0.0 binds")
+        check("_is_loopback_host(127.0.0.1)", dashboard._is_loopback_host("127.0.0.1"), True)
+        check("_is_loopback_host(localhost)", dashboard._is_loopback_host("localhost"), True)
+        check("_is_loopback_host(::1)", dashboard._is_loopback_host("::1"), True)
+        check("_is_loopback_host(0.0.0.0)", dashboard._is_loopback_host("0.0.0.0"), False)
+        check("_is_loopback_host(192.168.1.207)", dashboard._is_loopback_host("192.168.1.207"), False)
+        check("_is_loopback_host('')", dashboard._is_loopback_host(""), False)
+
+        for bad_host in ("0.0.0.0", "192.168.1.207", ""):
+            raised = ""
+            try:
+                dashboard.create_server(host=bad_host, port=0)
+            except ValueError as exc:
+                raised = str(exc)
+            check(f"create_server refuses unprotected {bad_host!r}",
+                  "--readonly" in raised and "--auth-token" in raised, True)
+
+        start_refused = False
+        try:
+            dashboard.start_server(host="0.0.0.0", port=0)
+        except ValueError:
+            start_refused = True
+        check("start_server refuses unprotected 0.0.0.0", start_refused, True)
+        check("main() returns 2 on unprotected 0.0.0.0",
+              dashboard.main(["--host", "0.0.0.0", "--port", "0"]), 2)
+
+        # =====================================================================
+        # 10. --readonly mode (including non-loopback 0.0.0.0 bind)
+        # =====================================================================
+        print("--readonly mode — allows reads & 0.0.0.0 bind, rejects all POST /api/* with 403")
+        srv_ro = dashboard.create_server(host="0.0.0.0", port=0, extra_roots=[ba.root], readonly=True)
+        ro_port = srv_ro.server_address[1]
+        ro_url = f"http://127.0.0.1:{ro_port}"
+        t_ro = threading.Thread(target=srv_ro.serve_forever, kwargs={"poll_interval": 0.1}, daemon=True)
+        t_ro.start()
+        try:
+            code, _, html_raw = http_req(ro_url, "/")
+            html_str = html_raw.decode("utf-8", errors="replace")
+            check("readonly GET / 200", code, 200)
+            check("dashboard_ui.html has readonly & profile indicators",
+                  all(tok in html_str for tok in ("readonlyPill", "profilePill", "postReadonlyBar", "inspectorReadonlyNotice")),
+                  True)
+
+            code, bdata = http_json(ro_url, "/api/boards")
+            check("readonly GET /api/boards 200", code, 200)
+            check("readonly /api/boards flags readonly=True", bdata.get("readonly"), True)
+
+            qa_ro = urllib.parse.urlencode({"root": ba.root})
+            code, rsnap = http_json(ro_url, f"/api/board?{qa_ro}")
+            check("readonly GET /api/board 200", code, 200)
+            check("readonly /api/board meta.readonly=True", rsnap["meta"]["readonly"], True)
+
+            head_ro = ba.head()
+            for ep, payload in (
+                ("/api/post", {"root": ba.root, "text": "blocked post"}),
+                ("/api/model", {"root": ba.root, "name": "forked-dev", "model": "evil-model"}),
+                ("/api/reconcile", {"root": ba.root, "name": "forked-dev"}),
+            ):
+                code, err = http_json(ro_url, ep, method="POST", body=payload)
+                check(f"readonly POST {ep} -> 403", code, 403)
+                check(f"readonly POST {ep} error mentions read-only", "read-only" in err.get("error", ""), True)
+            check("readonly POSTs did not mutate board", ba.head(), head_ro)
+        finally:
+            srv_ro.shutdown()
+            srv_ro.server_close()
+            t_ro.join(timeout=3.0)
+
+        # =====================================================================
+        # 11. --auth-token & SHOAL_DASHBOARD_TOKEN enforcement
+        # =====================================================================
+        print("--auth-token — loopback CSRF preserved + Bearer/X-Shoal-Token enforcement")
+        TOKEN = "shoal-test-secret-token-99"
+
+        # 11a. Loopback + auth_token: GET open, POST requires BOTH loopback Origin AND token
+        srv_lt = dashboard.create_server(host="127.0.0.1", port=0, extra_roots=[bb.root], auth_token=TOKEN)
+        lt_port = srv_lt.server_address[1]
+        lt_url = f"http://127.0.0.1:{lt_port}"
+        t_lt = threading.Thread(target=srv_lt.serve_forever, kwargs={"poll_interval": 0.1}, daemon=True)
+        t_lt.start()
+        try:
+            code, lb_data = http_json(lt_url, "/api/boards")
+            check("loopback+token GET /api/boards 200", code, 200)
+            check("loopback+token auth_required=True", lb_data.get("auth_required"), True)
+
+            bb_head = bb.head()
+            code, _ = http_json(lt_url, "/api/post", method="POST", body={"root": bb.root, "text": "no token"})
+            check("loopback+token POST without token -> 401", code, 401)
+
+            code, _ = http_json(
+                lt_url, "/api/post", method="POST",
+                body={"root": bb.root, "text": "wrong token"},
+                headers={"Authorization": "Bearer wrong-token"},
+            )
+            check("loopback+token POST wrong Bearer -> 401", code, 401)
+            check("loopback+token rejected POSTs did not mutate board", bb.head(), bb_head)
+
+            # Valid token + evil Origin must STILL be blocked by loopback CSRF guard
+            code, _ = http_json(
+                lt_url, "/api/post", method="POST",
+                body={"root": bb.root, "text": "csrf with token"},
+                headers={"Authorization": f"Bearer {TOKEN}", "Origin": "https://evil.example"},
+            )
+            check("loopback+token preserves Origin CSRF 403", code, 403)
+
+            # Valid Bearer token on loopback succeeds
+            code, _ = http_json(
+                lt_url, "/api/post", method="POST",
+                body={"root": bb.root, "text": "bearer ok"},
+                headers={"Authorization": f"Bearer {TOKEN}", "Origin": f"http://127.0.0.1:{lt_port}"},
+            )
+            check("loopback+token POST valid Bearer -> 200", code, 200)
+
+            # Valid X-Shoal-Token on loopback succeeds
+            code, _ = http_json(
+                lt_url, "/api/post", method="POST",
+                body={"root": bb.root, "text": "x-shoal-token ok"},
+                headers={"X-Shoal-Token": TOKEN},
+            )
+            check("loopback+token POST valid X-Shoal-Token -> 200", code, 200)
+        finally:
+            srv_lt.shutdown()
+            srv_lt.server_close()
+            t_lt.join(timeout=3.0)
+
+        # 11b. Non-loopback (0.0.0.0) + SHOAL_DASHBOARD_TOKEN env var: ALL /api/* require token
+        os.environ["SHOAL_DASHBOARD_TOKEN"] = TOKEN
+        srv_nt = dashboard.create_server(host="0.0.0.0", port=0, extra_roots=[bb.root])
+        nt_port = srv_nt.server_address[1]
+        nt_url = f"http://127.0.0.1:{nt_port}"
+        t_nt = threading.Thread(target=srv_nt.serve_forever, kwargs={"poll_interval": 0.1}, daemon=True)
+        t_nt.start()
+        try:
+            code, _, _ = http_req(nt_url, "/")
+            check("non-loopback+token GET / static HTML -> 200", code, 200)
+
+            qb_nt = urllib.parse.urlencode({"root": bb.root})
+            for get_ep in ("/api/boards", f"/api/board?{qb_nt}", f"/api/member-log?{qb_nt}&name=solo", f"/api/events?{qb_nt}"):
+                code, hdrs, _ = http_req(nt_url, get_ep)
+                check(f"non-loopback+token GET {get_ep.split('?')[0]} without token -> 401", code, 401)
+
+            code, _ = http_json(nt_url, "/api/boards", headers={"X-Shoal-Token": "nope"})
+            check("non-loopback+token GET /api/boards wrong token -> 401", code, 401)
+
+            code, _ = http_json(nt_url, "/api/boards", headers={"Authorization": f"Bearer {TOKEN}"})
+            check("non-loopback+token GET /api/boards Bearer -> 200", code, 200)
+
+            code, _ = http_json(nt_url, f"/api/board?{qb_nt}", headers={"X-Shoal-Token": TOKEN})
+            check("non-loopback+token GET /api/board X-Shoal-Token -> 200", code, 200)
+
+            code, _ = http_json(nt_url, "/api/post", method="POST", body={"root": bb.root, "text": "no auth"})
+            check("non-loopback+token POST /api/post without token -> 401", code, 401)
+
+            # Non-loopback POST with valid token and LAN Origin/Host succeeds
+            code, _ = http_json(
+                nt_url, "/api/post", method="POST",
+                body={"root": bb.root, "text": "lan post ok"},
+                headers={
+                    "X-Shoal-Token": TOKEN,
+                    "Origin": f"http://192.168.1.207:{nt_port}",
+                },
+            )
+            check("non-loopback+token POST /api/post valid token -> 200", code, 200)
+        finally:
+            srv_nt.shutdown()
+            srv_nt.server_close()
+            t_nt.join(timeout=3.0)
+
+        # Verify detached start_server with auth_token does NOT leak token into dashboard.json
+        started_sec = dashboard.start_server(host="0.0.0.0", port=0, auth_token=TOKEN, profile="rea")
+        try:
+            check("detached 0.0.0.0+token start_server running=True", started_sec["running"], True)
+            raw_state = open(os.path.join(SWARM_HOME, "dashboard.json"), encoding="utf-8").read()
+            check("dashboard.json does not store raw auth_token", TOKEN not in raw_state, True)
+            st_sec = dashboard.server_status()
+            check("server_status reports auth_required & hermes_profile",
+                  (st_sec.get("running"), st_sec.get("auth_required"), st_sec.get("hermes_profile")),
+                  (True, True, "rea"))
+        finally:
+            dashboard.stop_server()
+    finally:
+        if old_hermes_home is None:
+            os.environ.pop("HERMES_HOME", None)
+        else:
+            os.environ["HERMES_HOME"] = old_hermes_home
+        if old_hermes_profile is None:
+            os.environ.pop("HERMES_PROFILE", None)
+        else:
+            os.environ["HERMES_PROFILE"] = old_hermes_profile
+        if old_dash_token is None:
+            os.environ.pop("SHOAL_DASHBOARD_TOKEN", None)
+        else:
+            os.environ["SHOAL_DASHBOARD_TOKEN"] = old_dash_token
+
 finally:
     try:
         dashboard.stop_server()

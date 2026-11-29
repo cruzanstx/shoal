@@ -10,7 +10,7 @@ import sys
 import tempfile
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from swarm import Board, addresses, channel_mentions, mentions, named  # noqa: E402
+from swarm import Board, _build_worker_env, addresses, channel_mentions, mentions, named, run_worker  # noqa: E402
 
 FAILS = []
 
@@ -134,6 +134,34 @@ try:
 
     check("seq is monotonic", [m["seq"] for m in b.messages()], list(range(1, b.head() + 1)))
     check("roster survives reload", Board(tmp).load()["title"], "protocol test")
+
+    print("\nworker env — PYTHONDONTWRITEBYTECODE=1")
+    prev_pybc = os.environ.pop("PYTHONDONTWRITEBYTECODE", None)
+    try:
+        check("_build_worker_env sets PYTHONDONTWRITEBYTECODE=1",
+              _build_worker_env().get("PYTHONDONTWRITEBYTECODE"), "1")
+        b_env = Board(os.path.join(tmp, "worker-env"))
+        b_env.init("worker env test")
+        b_env.add("w1", "check bytecode env")
+        b_env.post("coordinator", "@w1 run probe")
+        mod_dir = os.path.join(tmp, "pymod")
+        os.makedirs(mod_dir, exist_ok=True)
+        with open(os.path.join(mod_dir, "dummy_mod.py"), "w", encoding="utf-8") as f:
+            f.write("VALUE = 42\n")
+        probe_script = os.path.join(mod_dir, "probe.py")
+        with open(probe_script, "w", encoding="utf-8") as f:
+            f.write(
+                "import os, dummy_mod\n"
+                "print(os.environ.get('PYTHONDONTWRITEBYTECODE'), dummy_mod.VALUE)\n"
+            )
+        res = run_worker(b_env, "w1", f"{sys.executable} {probe_script}", backend="process")
+        check("worker process ran cleanly", res.get("rc"), 0)
+        check("worker process sees PYTHONDONTWRITEBYTECODE=1", res.get("stdout"), "1 42")
+        check("worker import did not create __pycache__",
+              os.path.exists(os.path.join(mod_dir, "__pycache__")), False)
+    finally:
+        if prev_pybc is not None:
+            os.environ["PYTHONDONTWRITEBYTECODE"] = prev_pybc
 finally:
     shutil.rmtree(tmp, ignore_errors=True)
 

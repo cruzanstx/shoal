@@ -675,7 +675,8 @@ class Board:
             workspace: str = "inherit", repo: str = "", base: str = "HEAD",
             channels: list[str] | None = None, wake_mode: str = "mentions",
             model: str = "", runner: str = "", readonly: bool = False,
-            writable_roots: list[str] | None = None, fork: str = "") -> dict:
+            writable_roots: list[str] | None = None, fork: str = "",
+            resume: bool = False) -> dict:
         roster = self.load()
         if name in roster["members"]:
             raise SystemExit(f"member {name!r} already exists")
@@ -717,6 +718,8 @@ class Board:
             "model": model, "runner": runner, "readonly": bool(readonly),
             "writable_roots": list(writable_roots or []),
             "forked_from": fork,
+            "resume": bool(resume),
+            "last_session_id": "",
         }
         self.save(roster)
         # The brief goes on the board as an @mention: it is public by design,
@@ -770,6 +773,16 @@ class Board:
             if not m.get("killed") and name.startswith(prefix):
                 results.append(self.kill(name, force=force))
         return results
+
+    def reset_session(self, name: str) -> dict:
+        """Clear a member's persisted `last_session_id` so its next turn starts cold."""
+        roster = self.load()
+        m = roster["members"].get(name)
+        if m is None:
+            raise SystemExit(f"no member {name!r}")
+        prev = m.get("last_session_id", "")
+        self.patch_member(name, last_session_id="")
+        return {"name": name, "reset": True, "previous_session_id": prev}
 
     # -- cursors
 
@@ -975,6 +988,8 @@ class Board:
                 "readonly": bool(m.get("readonly")),
                 "added_by": m.get("added_by", "coordinator"),
                 "forked_from": m.get("forked_from", ""),
+                "resume": bool(m.get("resume")),
+                "last_session_id": m.get("last_session_id", ""),
                 "fail_streak": int(m.get("fail_streak") or 0),
                 "last_fail_kind": m.get("last_fail_kind", ""),
                 "retry_after": int(m.get("retry_after") or 0),
@@ -1008,6 +1023,70 @@ FAIL_SIT_OUT_AFTER = 3            # consecutive failures before the member parks
 QUOTA_RE = re.compile(
     r"RESOURCE_EXHAUSTED|quota|\b429\b|exhausted your capacity|rate.?limit",
     re.IGNORECASE)
+
+_ANSI_RE = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
+# Match `session_id: <id>` on a single line (horizontal whitespace only so a
+# bare `session_id:\nnext_line` never captures the following line). Require an
+# alphanumeric start so CLI flags like `-x` or relative paths like `..` are
+# never accepted as session IDs.
+SESSION_ID_RE = re.compile(
+    r"(?:^|[ \t])session_id:[ \t]*([A-Za-z0-9][A-Za-z0-9_.:-]*)[ \t]*$",
+    re.IGNORECASE | re.MULTILINE,
+)
+_TURN_HEADER_RE = re.compile(r"^(?:=== turn |===== \d{4}-\d{2}-\d{2} )", re.MULTILINE)
+
+
+def parse_session_id(text: str) -> str:
+    """Return the last valid `session_id:` token in `text`, or '' if none."""
+    if not text:
+        return ""
+    cleaned = _ANSI_RE.sub("", text).replace("\r\n", "\n").replace("\r", "\n")
+    matches = SESSION_ID_RE.findall(cleaned)
+    return matches[-1] if matches else ""
+
+
+def parse_session_id_from_log(log_path: str, start_offset: int | None = None,
+                              *, last_turn_only: bool = False,
+                              max_bytes: int = 65536) -> str:
+    """Parse the last valid `session_id:` from a member's `turn.log`."""
+    try:
+        with open(log_path, "rb") as f:
+            f.seek(0, os.SEEK_END)
+            size = f.tell()
+            if start_offset is not None:
+                if start_offset >= size:
+                    return ""
+                pos = max(start_offset, size - max_bytes)
+            else:
+                pos = max(0, size - max_bytes)
+            f.seek(pos)
+            raw = f.read().decode("utf-8", "replace")
+    except OSError:
+        return ""
+    if last_turn_only and start_offset is None:
+        headers = list(_TURN_HEADER_RE.finditer(raw))
+        if headers:
+            raw = raw[headers[-1].start():]
+    return parse_session_id(raw)
+
+
+def _log_size(board: Board, name: str) -> int:
+    try:
+        return os.path.getsize(os.path.join(board.member_dir(name), "turn.log"))
+    except OSError:
+        return 0
+
+
+def _capture_turn_session_id(board: Board, name: str,
+                             start_offset: int | None = None,
+                             *, last_turn_only: bool = False) -> str:
+    """Read `session_id:` emitted by the completed turn and persist it."""
+    log_path = os.path.join(board.member_dir(name), "turn.log")
+    sid = parse_session_id_from_log(log_path, start_offset=start_offset,
+                                    last_turn_only=last_turn_only)
+    if sid:
+        board.patch_member(name, last_session_id=sid)
+    return sid
 
 
 def _classify_failure(board: Board, name: str, text: str | None = None) -> str:
@@ -1252,6 +1331,7 @@ def harvest_turn(board: Board, name: str) -> dict | None:
         return {"name": name, "harvested": False, "superseded": True,
                 "reason": "the turn changed while its marker was being read; "
                           "left for the tick that owns it"}
+    _capture_turn_session_id(board, name, last_turn_only=True)
     if m.get("role") == "narrator" and rc == 0:
         _stamp_view(board, name, last)
     return {"name": name, "harvested": True, "rc": rc, "waking": last}
@@ -1349,8 +1429,56 @@ def _build_worker_env() -> dict[str, str]:
     return env
 
 
-def _build_worker_argv(board: Board, name: str, cmd: str, m_meta: dict) -> list[str]:
+def _find_hermes_chat_index(argv: list[str]) -> int | None:
+    """Return the index of the `chat` subcommand in a `hermes ... chat` argv, or None."""
+    if not argv or os.path.basename(argv[0]) != "hermes":
+        return None
+    i = 1
+    while i < len(argv):
+        tok = argv[i]
+        if tok == "chat":
+            return i
+        if tok in ("--profile", "-p"):
+            i += 2
+            continue
+        if tok.startswith("--profile="):
+            i += 1
+            continue
+        if tok.startswith("-"):
+            i += 1
+            continue
+        return None
+    return None
+
+
+def _inject_resume_args(argv: list[str], m_meta: dict, cmd_template: str = "") -> list[str]:
+    """Inject `--resume <session_id>` for opt-in warm `hermes chat` workers.
+
+    Never injects when `resume` is False, `last_session_id` is empty,
+    `{resume_args}` was already present in `cmd_template`, or `--resume`/`-r`
+    is already present in `argv` after `chat`.
+    """
+    if not m_meta.get("resume"):
+        return argv
+    sid = (m_meta.get("last_session_id") or "").strip()
+    if not sid:
+        return argv
+    if "{resume_args}" in (cmd_template or ""):
+        return argv
+    chat_idx = _find_hermes_chat_index(argv)
+    if chat_idx is None:
+        return argv
+    tail = argv[chat_idx + 1:]
+    for tok in tail:
+        if tok in ("--resume", "-r") or tok.startswith("--resume="):
+            return argv
+    return argv[:chat_idx + 1] + ["--resume", sid] + tail
+
+
+def _build_worker_argv(board: Board, name: str, cmd: str, m_meta: dict,
+                       cmd_template: str = "") -> list[str]:
     argv = shlex.split(cmd)
+    argv = _inject_resume_args(argv, m_meta, cmd_template)
     if m_meta.get("readonly"):
         try:
             from . import teamwork as _tw
@@ -1449,6 +1577,9 @@ def run_worker(board: Board, name: str, cmd_template: str, dry_run: bool = False
 
     last = max((m["seq"] for m in inbox), default=board.cursor(name))
     m_meta = roster["members"].get(name, {})
+    resume_enabled = bool(m_meta.get("resume"))
+    active_sid = (m_meta.get("last_session_id") or "").strip() if resume_enabled else ""
+    resume_args = f"--resume {shlex.quote(active_sid)}" if active_sid else ""
     try:
         cmd = cmd_template.format(
             name=name,
@@ -1457,6 +1588,8 @@ def run_worker(board: Board, name: str, cmd_template: str, dry_run: bool = False
             model=m_meta.get("model", ""),
             runner=m_meta.get("runner", ""),
             role=role0 or "worker",
+            session_id=active_sid,
+            resume_args=resume_args,
         )
     except Exception as exc:                     # noqa: BLE001
         # A stray brace in the template used to raise here, outside any handler,
@@ -1490,11 +1623,21 @@ def run_worker(board: Board, name: str, cmd_template: str, dry_run: bool = False
     if dry_run:
         if lf:
             lf.close()
+        would_run = cmd
+        if resume_enabled and active_sid and "{resume_args}" not in cmd_template:
+            try:
+                raw_argv = shlex.split(cmd)
+                inj_argv = _inject_resume_args(raw_argv, m_meta, cmd_template)
+                if inj_argv != raw_argv:
+                    would_run = shlex.join(inj_argv)
+            except ValueError:
+                pass
         return {"name": name, "started": False, "dry_run": True, "backend": backend,
-                "would_run": cmd, "prompt": prompt_path, "waking": last}
+                "would_run": would_run, "prompt": prompt_path, "waking": last}
     board.patch_member(name, state="working")
 
     started = time.time()
+    log_offset = _log_size(board, name)
     if backend == "tmux":
         if tmuxrun is None:
             board.patch_member(name, state="waiting")
@@ -1510,7 +1653,7 @@ def run_worker(board: Board, name: str, cmd_template: str, dry_run: bool = False
             def _persist(n: str) -> None:
                 board.patch_member(name, state="working", turn_nonce=n, turn_last=last)
 
-            argv = _build_worker_argv(board, name, cmd, m_meta)
+            argv = _build_worker_argv(board, name, cmd, m_meta, cmd_template=cmd_template)
             if argv:
                 argv = ["env", "PYTHONDONTWRITEBYTECODE=1", *argv]
             nonce = tmuxrun.start_turn(board.member_dir(name), session, argv,
@@ -1584,6 +1727,7 @@ def run_worker(board: Board, name: str, cmd_template: str, dry_run: bool = False
                               "so the next tick harvests its real outcome"}
         _park(board, name, last, rc, role0)
         board.patch_member(name, turn_nonce="", turn_last=None)
+        _capture_turn_session_id(board, name, start_offset=log_offset)
         if role0 == "narrator" and rc == 0:
             _stamp_view(board, name, last)
         return {"name": name, "started": True, "rc": rc, "waking": last,
@@ -1593,7 +1737,7 @@ def run_worker(board: Board, name: str, cmd_template: str, dry_run: bool = False
                 "stdout": out.strip()[-400:]}
 
     try:
-        argv = _build_worker_argv(board, name, cmd, m_meta)
+        argv = _build_worker_argv(board, name, cmd, m_meta, cmd_template=cmd_template)
         proc = subprocess.run(argv, capture_output=True, text=True,
                               timeout=900, pass_fds=(lf.fileno(),),
                               env=_build_worker_env())
@@ -1621,6 +1765,7 @@ def run_worker(board: Board, name: str, cmd_template: str, dry_run: bool = False
     with open(os.path.join(board.member_dir(name), "turn.log"), "a") as f:
         f.write(f"\n===== {time.strftime('%Y-%m-%d %H:%M:%S')} rc={rc} "
                 f"{time.time()-started:.1f}s waking={last}\n{out}\n{err}\n")
+    _capture_turn_session_id(board, name, start_offset=log_offset)
     return {"name": name, "started": True, "rc": rc, "waking": last,
             "seconds": round(time.time() - started, 1),
             # A run failure that happens BEFORE the command starts (bad template,
@@ -1698,7 +1843,8 @@ def cmd_add(a):
                 workspace=a.workspace, repo=a.repo, base=a.base,
                 channels=chs,
                 wake_mode=a.wake_mode, model=a.model, runner=a.runner,
-                readonly=a.readonly, fork=getattr(a, "fork", ""))
+                readonly=a.readonly, fork=getattr(a, "fork", ""),
+                resume=getattr(a, "resume", False))
     print(json.dumps(rec, indent=2))
 
 
@@ -1889,18 +2035,23 @@ def cmd_reconcile(a):
                           "reconciled": False,
                           "reason": "not in a working or paused state"}))
         return
+    reset_session = bool(getattr(a, "reset_session", False))
     if m.get("state") == "paused":
         # `paused` is the documented remedy target: ready()'s own docstring and
         # the failure path both say "an explicit swarm_reconcile clears it
         # directly in the roster". Refusing a paused member made the remedy
         # unreachable except by hand-editing members.json.
-        b.patch_member(a.name, state="waiting", fail_streak=0, fail_at=0,
-                       fail_seq=0, retry_after=0, last_fail_kind="")
+        fields = dict(state="waiting", fail_streak=0, fail_at=0,
+                      fail_seq=0, retry_after=0, last_fail_kind="")
+        if reset_session:
+            fields["last_session_id"] = ""
+        b.patch_member(a.name, **fields)
         log = os.path.join(b.member_dir(a.name), "turn.log")
         tail = ""
         if os.path.exists(log):
             tail = "".join(open(log).readlines()[-20:])
         print(json.dumps({"name": a.name, "reconciled": True, "was": "paused",
+                          "session_reset": reset_session,
                           "evidence": tail[-2000:]}, indent=2))
         return
     if tmuxrun is not None and tmuxrun.member_busy(b.member_dir(a.name)) and not getattr(a, "force", False):
@@ -1922,9 +2073,12 @@ def cmd_reconcile(a):
     fields = {"state": "waiting", "turn_nonce": "", "turn_last": None}
     if a.advance:
         fields["brief_delivered"] = True
+    if reset_session:
+        fields["last_session_id"] = ""
     b.patch_member(a.name, **fields)
     print(json.dumps({"name": a.name, "reconciled": True,
                       "advanced_to": b.cursor(a.name) if a.advance else None,
+                      "session_reset": reset_session,
                       "last_turn_log_tail": tail[-1200:]}, indent=2))
 
 
@@ -2315,6 +2469,8 @@ def main():
                    help="enforce Landlock read-only sandbox outside member_dir")
     q.add_argument("--fork", default="",
                    help="fork context from 'coordinator' or an existing member")
+    q.add_argument("--resume", action="store_true",
+                   help="opt-in warm session continuity via --resume <session_id>")
     q.set_defaults(fn=cmd_add)
     q = sub.add_parser("kill"); q.add_argument("--root", required=True); q.add_argument("--name", required=True)
     q.add_argument("--force", action="store_true", help="discard unlanded commits"); q.set_defaults(fn=cmd_kill)
@@ -2353,6 +2509,8 @@ def main():
                    help="consume up to head after confirming the turn's work landed")
     q.add_argument("--force", action="store_true",
                    help="release even though the turn still holds the member lock")
+    q.add_argument("--reset-session", action="store_true",
+                   help="clear persisted last_session_id so the next turn starts cold")
     q.set_defaults(fn=cmd_reconcile)
     q = sub.add_parser("tick"); q.add_argument("--root", required=True); q.add_argument("--cmd", required=True)
     q.add_argument("--max", type=int, default=1); q.add_argument("--dry-run", action="store_true")

@@ -743,6 +743,41 @@ try:
     check("ticker started the worker once", len(started), 1)
     logs = tmuxrun.capture(b.member_dir("w1")).count("=== turn ")
     check("no duplicate turn after ticker death", logs, 3)
+
+    print("tmux backend — warm-session continuity captures session_id and resumes")
+    wroot = tempfile.mkdtemp(prefix="swarmwarm-")
+    try:
+        wb = Board(wroot)
+        wb.init("warm tmux")
+        wb.add("wt", "warm tmux worker", resume=True)
+        wsess = tmuxrun.session_name(wroot)
+        SESSIONS.append(wsess)
+        wscript = os.path.join(wroot, "warm_worker.py")
+        with open(wscript, "w", encoding="utf-8") as f:
+            f.write(
+                "import sys\n"
+                "print('SEEN_ARGS=' + ' '.join(sys.argv[1:]))\n"
+                "print('session_id: tmux-sess-99')\n"
+            )
+        wcmd = f"{sys.executable} {wscript} {{resume_args}} --go"
+        wb.post("coordinator", "@wt turn 1")
+        r_wt1 = tick(wroot, wcmd)
+        check("warm tmux turn 1 rc=0", json.loads(r_wt1.stdout)[0]["rc"], 0)
+        check("warm tmux captured session_id from turn.log",
+              wb.load()["members"]["wt"].get("last_session_id"), "tmux-sess-99")
+        wb.post("coordinator", "@wt turn 2")
+        r_wt2 = tick(wroot, wcmd)
+        check("warm tmux turn 2 rc=0", json.loads(r_wt2.stdout)[0]["rc"], 0)
+        check("warm tmux turn 2 received --resume tmux-sess-99",
+              "SEEN_ARGS=--resume tmux-sess-99 --go" in tmuxrun.capture(wb.member_dir("wt")), True)
+        wb.patch_member("wt", state="paused")
+        rec_rst = run("reconcile", "--root", wroot, "--name", "wt", "--reset-session")
+        rec_out = json.loads(rec_rst.stdout)
+        check("reconcile --reset-session reports session_reset", rec_out.get("session_reset"), True)
+        check("reconcile --reset-session clears last_session_id",
+              wb.load()["members"]["wt"].get("last_session_id"), "")
+    finally:
+        shutil.rmtree(wroot, ignore_errors=True)
 finally:
     for s in SESSIONS:
         stop_session(s)

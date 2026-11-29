@@ -512,10 +512,51 @@ try:
         tw_st = json.loads(tools.handle_teamwork_status({"root": tw_tmp}))
         check("teamwork_status sees goal", tw_st["goal"], "Ship v2")
         check("/teamwork help lists commands", "status" in plugin._slash_teamwork("help"), True)
+        check("/teamwork help lists run", "run --cmd" in plugin._slash_teamwork("help"), True)
         check("/boost help lists commands", "start" in plugin._slash_boost("help"), True)
+        check("/boost help lists run", "run RUN_ID --cmd" in plugin._slash_boost("help"), True)
 
         m1_start = json.loads(tools.handle_teamwork_milestone({"root": tw_tmp, "action": "start", "milestone_id": "m1"}))
         check("teamwork_milestone starts m1", m1_start["orchestrator"], "orch-m1")
+
+        # Verify /teamwork run and hermes teamwork run CLI parsing + bounded execution
+        def _run_tw_cli(argv):
+            p = _ap.ArgumentParser()
+            plugin._cli_teamwork_setup(p)
+            ns = p.parse_args(argv)
+            buf = _io.StringIO()
+            with _cl.redirect_stdout(buf):
+                rc = plugin._cli_teamwork(ns)
+            return rc, json.loads(buf.getvalue())
+
+        def _run_boost_cli(argv):
+            p = _ap.ArgumentParser()
+            plugin._cli_boost_setup(p)
+            ns = p.parse_args(argv)
+            buf = _io.StringIO()
+            with _cl.redirect_stdout(buf):
+                rc = plugin._cli_boost(ns)
+            return rc, json.loads(buf.getvalue())
+
+        tw_stub_cmd = (
+            f"bash {os.path.join(HERE, 'stub_worker.sh')} "
+            "--name {name} --prompt {prompt} --root {root} --mode star"
+        )
+        rc, cli_tw_dry = _run_tw_cli([
+            "--root", tw_tmp, "run", "--cmd", tw_stub_cmd,
+            "--max-iterations", "4", "--max", "2", "--poll-interval", "0",
+            "--timeout", "30", "--backend", "process", "--dry-run",
+        ])
+        check("cli teamwork run --dry-run succeeds",
+              (rc, cli_tw_dry["stop_reason"], cli_tw_dry["iterations"]),
+              (0, "dry_run", 1))
+
+        sl_tw_run = json.loads(plugin._slash_teamwork(
+            f'run --root {tw_tmp} --cmd "{tw_stub_cmd}" --max-iterations 4 --max 2 --backend process'
+        ))
+        check("/teamwork run executes and stops on idle", sl_tw_run["stop_reason"], "idle")
+        check("/teamwork run started at least one worker",
+              any(t.get("started", 0) > 0 for t in sl_tw_run["ticks"]), True)
 
         # Verify added_by kill scoping via swarm_kill
         denied = json.loads(tools.handle_kill({"root": tw_tmp, "name": "sentinel", "by": "orch-m1"}))
@@ -528,9 +569,25 @@ try:
         orch_row = next(m for m in st_tw["members"] if m["name"] == "orch-m1")
         check("swarm_status surfaces model & readonly", (orch_row["model"], orch_row["readonly"]), ("opus", True))
 
-        # Verify boost_run via tool handler
+        # Verify boost_run via tool handler, CLI, and /boost run
         b_start = json.loads(tools.handle_boost_run({"root": tw_tmp, "action": "start", "run_id": "b1", "problem": "Fix race"}))
         check("boost_run starts round 1", b_start["round"], 1)
+
+        rc, cli_b_dry = _run_boost_cli([
+            "--root", tw_tmp, "run", "--run-id", "b1", "--cmd", tw_stub_cmd,
+            "--max-iterations", "3", "--max", "1", "--poll-interval", "0",
+            "--timeout", "30", "--backend", "process", "--dry-run",
+        ])
+        check("cli boost run --dry-run succeeds",
+              (rc, cli_b_dry["stop_reason"], cli_b_dry["iterations"]),
+              (0, "dry_run", 1))
+
+        sl_b_run = json.loads(plugin._slash_boost(
+            f'run b1 --root {tw_tmp} --cmd "{tw_stub_cmd}" --max-iterations 4 --max 1 --backend process'
+        ))
+        check("/boost run executes and stops on idle", sl_b_run["stop_reason"], "idle")
+        check("/boost run started coder turn",
+              any(t.get("started", 0) > 0 for t in sl_b_run["ticks"]), True)
 
         # Verify kernel Landlock enforcement on a readonly=True member via run_worker
         # Target must sit outside /tmp (landlock_ro.py always allows /tmp scratch)

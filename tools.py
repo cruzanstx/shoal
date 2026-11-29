@@ -470,11 +470,11 @@ TEAMWORK_GATE = {
 
 BOOST_RUN = {
     "name": "boost_run",
-    "description": "Run /boost iterative DeepCoder -> Breaker pipeline (start, submit, break, status).",
+    "description": "Run /boost iterative DeepCoder -> Breaker pipeline (start, submit, break, status, run).",
     "parameters": {
         "type": "object",
         "properties": {
-            "action": {"type": "string", "enum": ["start", "submit", "break", "status"]},
+            "action": {"type": "string", "enum": ["start", "submit", "break", "status", "run"]},
             "run_id": {"type": "string"},
             "problem": {"type": "string"},
             "test_cmd": {"type": "string"},
@@ -485,6 +485,14 @@ BOOST_RUN = {
             "summary": {"type": "string"},
             "report": {"type": "string"},
             "evidence_log": {"type": "string"},
+            "cmd": {"type": "string", "description": "Worker command template for action=run"},
+            "max_iterations": {"type": "integer", "description": "Loop iteration cap for action=run (default 20)"},
+            "max_per_tick": {"type": "integer", "description": "Workers per tick for action=run (default 1)"},
+            "poll_interval": {"type": "number", "description": "Seconds between ticks for action=run"},
+            "timeout_seconds": {"type": "number", "description": "Wall-clock timeout in seconds for action=run"},
+            "backend": {"type": "string", "enum": ["process", "tmux"]},
+            "stop_on_idle": {"type": "boolean"},
+            "dry_run": {"type": "boolean"},
             "root": {"type": "string"},
         },
         "required": ["action", "run_id"],
@@ -1060,6 +1068,34 @@ def handle_teamwork_gate(args: dict, **kw) -> str:
         return _err(exc)
 
 
+def handle_teamwork_run(args: dict, **kw) -> str:
+    sid = kw.get("session_id", "") or ""
+    try:
+        b = _board(args.get("root", ""), sid)
+        tw = teamwork.TeamworkBoard(b)
+        res = tw.run_loop(
+            args.get("cmd") or "",
+            max_iterations=int(args.get("max_iterations") if args.get("max_iterations") is not None else 20),
+            max_per_tick=int(
+                args.get("max_per_tick")
+                if args.get("max_per_tick") is not None
+                else (args.get("max") if args.get("max") is not None else 3)
+            ),
+            poll_interval=float(args.get("poll_interval") or 0.0),
+            timeout_seconds=float(
+                args.get("timeout_seconds")
+                if args.get("timeout_seconds") is not None
+                else (args.get("timeout") or 0.0)
+            ),
+            backend=(args.get("backend") or "process"),
+            stop_on_idle=bool(args.get("stop_on_idle", True)),
+            dry_run=bool(args.get("dry_run", False)),
+        )
+        return json.dumps(res, indent=2)
+    except (ValueError, SystemExit) as exc:
+        return _err(exc)
+
+
 def handle_boost_run(args: dict, **kw) -> str:
     sid = kw.get("session_id", "") or ""
     action = (args.get("action") or "").strip()
@@ -1087,6 +1123,26 @@ def handle_boost_run(args: dict, **kw) -> str:
             )
         elif action == "status":
             res = br.status(run_id)
+        elif action == "run":
+            res = br.run_loop(
+                run_id,
+                args.get("cmd") or "",
+                max_iterations=int(args.get("max_iterations") if args.get("max_iterations") is not None else 20),
+                max_per_tick=int(
+                    args.get("max_per_tick")
+                    if args.get("max_per_tick") is not None
+                    else (args.get("max") if args.get("max") is not None else 1)
+                ),
+                poll_interval=float(args.get("poll_interval") or 0.0),
+                timeout_seconds=float(
+                    args.get("timeout_seconds")
+                    if args.get("timeout_seconds") is not None
+                    else (args.get("timeout") or 0.0)
+                ),
+                backend=(args.get("backend") or "process"),
+                stop_on_idle=bool(args.get("stop_on_idle", True)),
+                dry_run=bool(args.get("dry_run", False)),
+            )
         else:
             return _err(f"unknown boost_run action {action!r}")
         return json.dumps(res, indent=2)

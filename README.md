@@ -66,9 +66,23 @@ Or in a chat: `/swarm status`, `/swarm boards`, `/swarm title --title "release 4
 
 ## Teamwork, `/boost`, and `/grill-me`
 
-- **`/teamwork`** (`hermes teamwork <status|init|start|gate|complete|scope>`): milestone-gated orchestration built on the swarm board. Locks `spec.md` and `integrity.json`, spawns `@sentinel` plus a fresh read-only orchestrator (`@orch-mN`) per milestone, group-spawns milestone workers and adversarial reviewers (`critic`, `challenger`, `auditor`, `success-auditor`) with Landlock read-only enforcement on reviewer roles, and enforces SHA-locked gate verdicts before milestone completion.
+- **`/teamwork`** (`hermes teamwork <status|init|start|gate|complete|scope|run>`): milestone-gated orchestration built on the swarm board. Locks `spec.md` and `integrity.json`, spawns `@sentinel` plus a fresh read-only orchestrator (`@orch-mN`) per milestone, group-spawns milestone workers and adversarial reviewers (`critic`, `challenger`, `auditor`, `success-auditor`) with Landlock read-only enforcement on reviewer roles, and enforces SHA-locked gate verdicts before milestone completion.
 - **`/grill-me` scoping** (`scope_interview` / `/teamwork scope <start|answer|compile|lock>`): Phase 1 structured scoping interview that collects constraints, required checks, forbidden shortcuts, and milestones, then compiles and locks them directly into a Teamwork board.
-- **`/boost`** (`boost_run` / `/boost <start|submit|break|status>`): iterative DeepCoder → Breaker solver loop with SHA-bound attempt/break verdicts and bounded rounds.
+- **`/boost`** (`boost_run` / `/boost <start|submit|break|status|run>`): iterative DeepCoder → Breaker solver loop with SHA-bound attempt/break verdicts and bounded rounds.
+
+### Bounded Autonomous Loop Driver
+
+Hermes v0.21.6 does not expose `ctx.register_idle_task` on `PluginContext`, so unattended execution is driven explicitly via bounded `run` loops (or cron):
+
+```bash
+hermes teamwork run --cmd "hermes chat -Q --query-file {prompt}" \
+  --max-iterations 20 --max 3 --poll-interval 2 --timeout 600 --backend process
+
+hermes boost run --run-id race1 --cmd "hermes chat -Q --query-file {prompt}" \
+  --max-iterations 20 --max 1 --poll-interval 2 --timeout 600 --backend process
+```
+
+Both stop automatically on terminal state (`completed`/`failed`/`aborted` for Teamwork; `ready_to_land`/`landed`/`exhausted`/`failed` for Boost), `max-iterations`, `timeout`, or idle (disable idle stop with `--no-stop-on-idle`). The same `run` subcommand is available in chat via `/teamwork run ...` and `/boost run ...`.
 
 ## Live Visualizer / Dashboard
 

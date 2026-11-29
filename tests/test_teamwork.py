@@ -210,6 +210,18 @@ def main() -> int:
         prompt = teamwork.format_role_prompt(b, "m1-auditor", "auditor", "Base prompt.")
         check("auditor prompt references integrity.json", "integrity.json" in prompt, True)
         check("auditor prompt notes Landlock read-only", "READ-ONLY" in prompt, True)
+
+        print("teamwork — no accidental @name CCs in briefs or role directives")
+        sentinel_brief = open(os.path.join(b.member_dir("sentinel"), "brief.md"), encoding="utf-8").read()
+        check("sentinel brief avoids @success-auditor CC", "@success-auditor" not in sentinel_brief, True)
+        check("sentinel brief uses backticked success-auditor", "`success-auditor`" in sentinel_brief, True)
+        check("sentinel directive avoids @success-auditor CC",
+              "@success-auditor" not in teamwork.ROLE_PRESETS["sentinel"]["directive"], True)
+        check("m2 brief avoids @m2-critic CC", "@m2-critic" not in m2_brief, True)
+        check("m2 brief avoids @m2-challenger CC", "@m2-challenger" not in m2_brief, True)
+        check("m2 brief avoids @m2-auditor CC", "@m2-auditor" not in m2_brief, True)
+        check("m2 brief uses backticked gate names",
+              "`m2-critic`" in m2_brief and "`m2-challenger`" in m2_brief and "`m2-auditor`" in m2_brief, True)
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 

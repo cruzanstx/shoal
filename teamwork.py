@@ -43,7 +43,7 @@ ROLE_PRESETS: dict[str, dict[str, Any]] = {
             "You are the long-lived Sentinel. Track overall progress against "
             "teamwork/spec.md, post concise status updates on #teamwork, "
             "trigger milestone transitions, and run final sign-off only after "
-            "@success-auditor passes."
+            "`success-auditor` passes."
         ),
     },
     "orchestrator": {
@@ -346,7 +346,7 @@ class TeamworkBoard:
             f"Spec: {self.spec_path}\n"
             f"Integrity: {self.integrity_path}\n"
             f"Milestones: {', '.join(m['id'] for m in normalized)}\n"
-            "Coordinate milestone handoffs on #teamwork and trigger @success-auditor "
+            "Coordinate milestone handoffs on #teamwork and trigger `success-auditor` "
             "once all milestones pass."
         )
         roster = self.board.load()["members"]
@@ -418,7 +418,7 @@ class TeamworkBoard:
             brief_lines.extend(prior_summaries)
         brief_lines.append(
             f"Spawn workers on #{target['channel']}, land verified work, then wake "
-            f"@{milestone_id}-critic, @{milestone_id}-challenger, and @{milestone_id}-auditor."
+            f"`{milestone_id}-critic`, `{milestone_id}-challenger`, and `{milestone_id}-auditor`."
         )
 
         roster = self.board.load()["members"]

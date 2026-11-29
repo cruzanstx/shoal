@@ -1342,6 +1342,13 @@ def _stamp_view(board: Board, name: str, last: int) -> None:
             pass
 
 
+def _build_worker_env() -> dict[str, str]:
+    """Environment for worker processes (suppress __pycache__/*.pyc in worktrees)."""
+    env = os.environ.copy()
+    env["PYTHONDONTWRITEBYTECODE"] = "1"
+    return env
+
+
 def _build_worker_argv(board: Board, name: str, cmd: str, m_meta: dict) -> list[str]:
     argv = shlex.split(cmd)
     if m_meta.get("readonly"):
@@ -1504,6 +1511,8 @@ def run_worker(board: Board, name: str, cmd_template: str, dry_run: bool = False
                 board.patch_member(name, state="working", turn_nonce=n, turn_last=last)
 
             argv = _build_worker_argv(board, name, cmd, m_meta)
+            if argv:
+                argv = ["env", "PYTHONDONTWRITEBYTECODE=1", *argv]
             nonce = tmuxrun.start_turn(board.member_dir(name), session, argv,
                                        role=role0, on_nonce=_persist)
         except (RuntimeError, ValueError, OSError, KeyError) as exc:
@@ -1586,7 +1595,8 @@ def run_worker(board: Board, name: str, cmd_template: str, dry_run: bool = False
     try:
         argv = _build_worker_argv(board, name, cmd, m_meta)
         proc = subprocess.run(argv, capture_output=True, text=True,
-                              timeout=900, pass_fds=(lf.fileno(),))
+                              timeout=900, pass_fds=(lf.fileno(),),
+                              env=_build_worker_env())
         rc, out, err = proc.returncode, proc.stdout, proc.stderr
     except subprocess.TimeoutExpired:
         rc, out, err = 124, "", "worker timeout"

@@ -29,6 +29,7 @@ from __future__ import annotations
 
 import json
 import logging
+import shlex
 
 from . import boards, boost, dashboard, engine, scoping, security_routing, teamwork, tools
 
@@ -399,6 +400,14 @@ def _cli(args) -> int:
     return 2
 
 
+def _split_slash_args(raw_args: str) -> list[str]:
+    text = raw_args or ""
+    try:
+        return shlex.split(text)
+    except ValueError:
+        return text.split()
+
+
 def _slash_teamwork(raw_args: str) -> str:
     """`/teamwork ...` — milestone-gated Teamwork orchestration."""
     try:
@@ -406,7 +415,7 @@ def _slash_teamwork(raw_args: str) -> str:
         sid = get_session_env("HERMES_SESSION_ID") or ""
     except Exception:
         sid = ""
-    argv = (raw_args or "").split()
+    argv = _split_slash_args(raw_args)
     if not argv or argv[0] in ("help", "-h", "--help"):
         return ("/teamwork <command>\n"
                 "  status [ROOT]                           show milestones & gate verdicts\n"
@@ -414,7 +423,8 @@ def _slash_teamwork(raw_args: str) -> str:
                 "  start MID [ROOT]                        start milestone with fresh @orch-mN\n"
                 "  gate MID [ROOT]                         evaluate adversarial gates\n"
                 "  complete MID --sha SHA --summary TXT    complete milestone & retire team\n"
-                "  scope start|answer|compile|lock         run Phase 1 /grill-me interview")
+                "  scope start|answer|compile|lock         run Phase 1 /grill-me interview\n"
+                "  run --cmd CMD [--max-iterations N] [--max N] [--poll-interval S] [--timeout S] [--backend B]")
     cmd, rest = argv[0], argv[1:]
     root = _arg(rest, "--root", "")
     try:
@@ -467,6 +477,23 @@ def _slash_teamwork(raw_args: str) -> str:
                  "repo": _arg(rest, "--repo", "")},
                 session_id=sid,
             )
+        if cmd == "run":
+            if not root and rest and not rest[0].startswith("--"):
+                root = rest[0]
+            return tools.handle_teamwork_run(
+                {
+                    "root": root,
+                    "cmd": _flag_text(rest, "--cmd", ""),
+                    "max_iterations": int(_arg(rest, "--max-iterations", "20")),
+                    "max_per_tick": int(_arg(rest, "--max", "3")),
+                    "poll_interval": float(_arg(rest, "--poll-interval", "0.0")),
+                    "timeout_seconds": float(_arg(rest, "--timeout", "0.0")),
+                    "backend": _arg(rest, "--backend", "process"),
+                    "stop_on_idle": not _has(rest, "--no-stop-on-idle"),
+                    "dry_run": _has(rest, "--dry-run"),
+                },
+                session_id=sid,
+            )
         return f"unknown /teamwork command {cmd!r}; try /teamwork help"
     except (IndexError, ValueError, SystemExit) as exc:
         return f"/teamwork {cmd} failed: {exc}"
@@ -475,7 +502,7 @@ def _slash_teamwork(raw_args: str) -> str:
 def _cli_teamwork_setup(p) -> None:
     p.add_argument("--root", default="")
     p.add_argument("sub", nargs="?", default="status",
-                   choices=["status", "init", "start", "gate", "complete", "scope"])
+                   choices=["status", "init", "start", "gate", "complete", "scope", "run"])
     p.add_argument("--goal", default="")
     p.add_argument("--spec", default="")
     p.add_argument("--milestones", default="")
@@ -487,6 +514,14 @@ def _cli_teamwork_setup(p) -> None:
     p.add_argument("--key", default="")
     p.add_argument("--value", default="")
     p.add_argument("--force-kill", action="store_true")
+    p.add_argument("--cmd", default="")
+    p.add_argument("--max-iterations", type=int, default=20)
+    p.add_argument("--max", type=int, default=3)
+    p.add_argument("--poll-interval", type=float, default=0.0)
+    p.add_argument("--timeout", type=float, default=0.0)
+    p.add_argument("--backend", default="process", choices=["process", "tmux"])
+    p.add_argument("--no-stop-on-idle", action="store_true")
+    p.add_argument("--dry-run", action="store_true")
 
 
 def _cli_teamwork(args) -> int:
@@ -518,6 +553,19 @@ def _cli_teamwork(args) -> int:
             {"root": args.root, "action": args.action, "goal": args.goal,
              "key": args.key, "value": args.value, "repo": args.repo}))
         return 0
+    if sub == "run":
+        print(tools.handle_teamwork_run({
+            "root": args.root,
+            "cmd": args.cmd,
+            "max_iterations": args.max_iterations,
+            "max_per_tick": args.max,
+            "poll_interval": args.poll_interval,
+            "timeout_seconds": args.timeout,
+            "backend": args.backend,
+            "stop_on_idle": not args.no_stop_on_idle,
+            "dry_run": args.dry_run,
+        }))
+        return 0
     return 2
 
 
@@ -528,13 +576,14 @@ def _slash_boost(raw_args: str) -> str:
         sid = get_session_env("HERMES_SESSION_ID") or ""
     except Exception:
         sid = ""
-    argv = (raw_args or "").split()
+    argv = _split_slash_args(raw_args)
     if not argv or argv[0] in ("help", "-h", "--help"):
         return ("/boost <command>\n"
                 "  start RUN_ID --problem TEXT [--max-rounds N]\n"
                 "  submit RUN_ID --sha SHA [--summary TEXT]\n"
                 "  break RUN_ID --verdict unbroken|broken --sha SHA [--report TEXT]\n"
-                "  status RUN_ID")
+                "  status RUN_ID\n"
+                "  run RUN_ID --cmd CMD [--max-iterations N] [--max N] [--poll-interval S] [--timeout S] [--backend B]")
     cmd, rest = argv[0], argv[1:]
     run_id = rest[0] if rest and not rest[0].startswith("--") else _arg(rest, "--run-id", "")
     root = _arg(rest, "--root", "")
@@ -552,6 +601,23 @@ def _slash_boost(raw_args: str) -> str:
                  "report": _arg(rest, "--report", "")},
                 session_id=sid,
             )
+        if cmd == "run":
+            return tools.handle_boost_run(
+                {
+                    "root": root,
+                    "action": "run",
+                    "run_id": run_id,
+                    "cmd": _flag_text(rest, "--cmd", ""),
+                    "max_iterations": int(_arg(rest, "--max-iterations", "20")),
+                    "max_per_tick": int(_arg(rest, "--max", "1")),
+                    "poll_interval": float(_arg(rest, "--poll-interval", "0.0")),
+                    "timeout_seconds": float(_arg(rest, "--timeout", "0.0")),
+                    "backend": _arg(rest, "--backend", "process"),
+                    "stop_on_idle": not _has(rest, "--no-stop-on-idle"),
+                    "dry_run": _has(rest, "--dry-run"),
+                },
+                session_id=sid,
+            )
         return f"unknown /boost command {cmd!r}; try /boost help"
     except (IndexError, ValueError, SystemExit) as exc:
         return f"/boost {cmd} failed: {exc}"
@@ -560,7 +626,7 @@ def _slash_boost(raw_args: str) -> str:
 def _cli_boost_setup(p) -> None:
     p.add_argument("--root", default="")
     p.add_argument("sub", nargs="?", default="status",
-                   choices=["start", "submit", "break", "status"])
+                   choices=["start", "submit", "break", "status", "run"])
     p.add_argument("--run-id", required=True)
     p.add_argument("--problem", default="")
     p.add_argument("--test-cmd", default="")
@@ -570,16 +636,36 @@ def _cli_boost_setup(p) -> None:
     p.add_argument("--verdict", default="")
     p.add_argument("--summary", default="")
     p.add_argument("--report", default="")
+    p.add_argument("--cmd", default="")
+    p.add_argument("--max-iterations", type=int, default=20)
+    p.add_argument("--max", type=int, default=1)
+    p.add_argument("--poll-interval", type=float, default=0.0)
+    p.add_argument("--timeout", type=float, default=0.0)
+    p.add_argument("--backend", default="process", choices=["process", "tmux"])
+    p.add_argument("--no-stop-on-idle", action="store_true")
+    p.add_argument("--dry-run", action="store_true")
 
 
 def _cli_boost(args) -> int:
-    print(tools.handle_boost_run({
+    req = {
         "root": args.root, "action": args.sub, "run_id": args.run_id,
         "problem": args.problem, "test_cmd": args.test_cmd,
         "max_rounds": args.max_rounds, "repo": args.repo,
         "sha": args.sha, "verdict": args.verdict,
         "summary": args.summary, "report": args.report,
-    }))
+    }
+    if args.sub == "run":
+        req.update({
+            "cmd": args.cmd,
+            "max_iterations": args.max_iterations,
+            "max_per_tick": args.max,
+            "poll_interval": args.poll_interval,
+            "timeout_seconds": args.timeout,
+            "backend": args.backend,
+            "stop_on_idle": not args.no_stop_on_idle,
+            "dry_run": args.dry_run,
+        })
+    print(tools.handle_boost_run(req))
     return 0
 
 
@@ -590,15 +676,18 @@ def register(ctx) -> None:
                          args_hint="status|boards|use|init|title|add|join|read|post|tick|capture|attach|ui")
     ctx.register_command("teamwork", _slash_teamwork,
                          description="Milestone-gated Teamwork orchestration",
-                         args_hint="status|init|start|gate|complete|scope")
+                         args_hint="status|init|start|gate|complete|scope|run")
     ctx.register_command("boost", _slash_boost,
                          description="Iterative DeepCoder -> Breaker boost pipeline",
-                         args_hint="start|submit|break|status")
+                         args_hint="start|submit|break|status|run")
     ctx.register_cli_command(name="swarm", help="Hermes swarm board control",
                              setup_fn=_cli_setup, handler_fn=_cli)
     ctx.register_cli_command(name="teamwork", help="Hermes Teamwork milestone orchestration",
                              setup_fn=_cli_teamwork_setup, handler_fn=_cli_teamwork)
     ctx.register_cli_command(name="boost", help="Hermes Boost iterative solver",
                              setup_fn=_cli_boost_setup, handler_fn=_cli_boost)
+    # Note: Hermes v0.21.6 PluginContext does not expose `register_idle_task`.
+    # Unattended execution is driven explicitly via `hermes teamwork run` /
+    # `hermes boost run` (and `/teamwork run` / `/boost run`).
     logger.info("%s: registered %d tools, /swarm, /teamwork, /boost",
                 PLUGIN_NAME, len(tools.TOOLS))

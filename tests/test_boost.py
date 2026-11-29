@@ -139,6 +139,96 @@ def main() -> int:
         br.submit_attempt("hard1", "aaa1111")
         ex = br.record_break_result("hard1", "broken", "aaa1111", report="still fails")
         check("exhausts cleanly at max_rounds", ex["status"], "exhausted")
+
+        print("boost — BoostBoard alias and bounded run_loop")
+        check("BoostBoard aliases BoostRunner", boost.BoostBoard is boost.BoostRunner, True)
+
+        # Already terminal -> 0 iterations
+        done_ex = br.run_loop("hard1", "echo {name}")
+        check("already-exhausted run stops immediately",
+              (done_ex["status"], done_ex["iterations"], done_ex["stop_reason"]),
+              ("exhausted", 0, "terminal_state"))
+
+        # 1. Reach ready_to_land via run_loop
+        br.start("loop-ok", "Solve race condition", max_rounds=2)
+        step = {"n": 0}
+
+        def _tick_to_land(cmd, *, max_n=1, backend="process", dry_run=False):
+            step["n"] += 1
+            if step["n"] == 1:
+                br.submit_attempt("loop-ok", "ccc3333", summary="fix v1")
+            elif step["n"] == 2:
+                br.record_break_result("loop-ok", "unbroken", "ccc3333", evidence_log="turn.log rc=0")
+            return {
+                "dry_run": dry_run,
+                "batch": [f"step-{step['n']}"],
+                "results": [{"name": f"step-{step['n']}", "started": True, "rc": 0}],
+                "progressed": True,
+                "idle": None,
+            }
+
+        orig_tick = br.tick
+        br.tick = _tick_to_land  # type: ignore[method-assign]
+        res_land = br.run_loop("loop-ok", "echo {name}", max_iterations=10, max_per_tick=1)
+        check("boost run_loop reaches ready_to_land", res_land["status"], "ready_to_land")
+        check("boost run_loop stop_reason is terminal_state", res_land["stop_reason"], "terminal_state")
+        check("boost run_loop took 2 iterations", res_land["iterations"], 2)
+        check("boost run_loop final_state carries winning_sha",
+              res_land["final_state"]["winning_sha"], "ccc3333")
+
+        # 2. Reach exhausted via run_loop
+        br.start("loop-ex", "Hard bug", max_rounds=1)
+        ex_step = {"n": 0}
+
+        def _tick_to_exhaust(cmd, *, max_n=1, backend="process", dry_run=False):
+            ex_step["n"] += 1
+            if ex_step["n"] == 1:
+                br.submit_attempt("loop-ex", "ddd4444", summary="try 1")
+            elif ex_step["n"] == 2:
+                br.record_break_result("loop-ex", "broken", "ddd4444", report="still broken")
+            return {"dry_run": dry_run, "batch": ["w"], "results": [{"started": True}], "progressed": True}
+
+        br.tick = _tick_to_exhaust  # type: ignore[method-assign]
+        res_ex = br.run_loop("loop-ex", "echo {name}", max_iterations=10)
+        check("boost run_loop reaches exhausted",
+              (res_ex["status"], res_ex["stop_reason"], res_ex["iterations"]),
+              ("exhausted", "terminal_state", 2))
+
+        # 3. max_iterations bound, dry_run, idle stop, and stop_on_idle=False
+        br.start("loop-bounds", "Stuck bug", max_rounds=3)
+        br.tick = lambda cmd, **kw: {  # type: ignore[method-assign]
+            "dry_run": kw.get("dry_run", False),
+            "batch": ["boost-loop-bounds-r1-coder"],
+            "results": [{"started": True}],
+            "progressed": True,
+        }
+        res_cap = br.run_loop("loop-bounds", "echo {name}", max_iterations=3)
+        check("boost run_loop hits max_iterations",
+              (res_cap["stop_reason"], res_cap["iterations"], res_cap["status"]),
+              ("max_iterations", 3, "attempting"))
+
+        res_dry = br.run_loop("loop-bounds", "echo {name}", max_iterations=5, dry_run=True)
+        check("boost run_loop dry_run stops after 1 tick",
+              (res_dry["stop_reason"], res_dry["iterations"]),
+              ("dry_run", 1))
+
+        br.tick = lambda cmd, **kw: {  # type: ignore[method-assign]
+            "dry_run": False,
+            "batch": [],
+            "results": [],
+            "progressed": False,
+            "idle": {"kind": "quiescent"},
+        }
+        res_idle = br.run_loop("loop-bounds", "echo {name}", max_iterations=5, stop_on_idle=True)
+        check("boost run_loop stops on idle",
+              (res_idle["stop_reason"], res_idle["iterations"]),
+              ("idle", 1))
+
+        res_noidle = br.run_loop("loop-bounds", "echo {name}", max_iterations=3, stop_on_idle=False)
+        check("boost run_loop continues when stop_on_idle=False",
+              (res_noidle["stop_reason"], res_noidle["iterations"]),
+              ("max_iterations", 3))
+        br.tick = orig_tick  # type: ignore[method-assign]
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 

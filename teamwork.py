@@ -33,6 +33,16 @@ TEAMWORK_CHANNEL = "teamwork"
 
 REQUIRED_GATES = ("critic", "challenger", "auditor")
 ALL_GATE_ROLES = ("critic", "challenger", "auditor", "success-auditor")
+TEAMWORK_TERMINAL_STATES = frozenset({"complete", "completed", "failed", "aborted"})
+
+
+def _load_engine():
+    try:
+        from . import engine  # type: ignore[no-redef]
+        return engine
+    except ImportError:
+        import engine  # type: ignore[no-redef]
+        return engine
 
 ROLE_PRESETS: dict[str, dict[str, Any]] = {
     "sentinel": {
@@ -746,4 +756,162 @@ class TeamworkBoard:
             "status": state["status"],
             "milestones": rows,
             "final_audit": state.get("final_audit") or {},
+        }
+
+    def tick(
+        self,
+        cmd_template: str,
+        *,
+        max_n: int = 3,
+        backend: str = "process",
+        dry_run: bool = False,
+    ) -> dict[str, Any]:
+        """Run one bounded scheduler tick against the underlying swarm board."""
+        if not (cmd_template or "").strip():
+            raise ValueError("cmd_template is required")
+        if backend not in ("process", "tmux"):
+            raise ValueError(f"unknown backend {backend!r}")
+        if max_n < 1:
+            raise ValueError("max_n must be >= 1")
+        eng = _load_engine()
+        plan = eng.plan_tick(self.board, max_n=max_n, dry_run=dry_run)
+        if dry_run:
+            return {
+                "dry_run": True,
+                "batch": list(plan["batch"]),
+                "candidates": list(plan["candidates"]),
+                "results": [],
+                "events": list(plan["events"]),
+                "harvested": list(plan.get("harvested") or []),
+                "idle": plan.get("idle"),
+                "started": 0,
+                "progressed": bool(plan["batch"]),
+            }
+        results = eng.run_batch(
+            self.board,
+            plan["batch"],
+            cmd_template,
+            backend=backend,
+            events=plan["events"],
+        )
+        started = sum(1 for r in results if r.get("started"))
+        harvested = list(plan.get("harvested") or [])
+        return {
+            "dry_run": False,
+            "batch": list(plan["batch"]),
+            "candidates": list(plan["candidates"]),
+            "results": list(results),
+            "events": list(plan["events"]),
+            "harvested": harvested,
+            "idle": plan.get("idle"),
+            "started": started,
+            "progressed": (started > 0) or bool(harvested),
+        }
+
+    def run_loop(
+        self,
+        cmd_template: str,
+        *,
+        max_iterations: int = 20,
+        max_per_tick: int = 3,
+        poll_interval: float = 0.0,
+        timeout_seconds: float = 0.0,
+        backend: str = "process",
+        stop_on_idle: bool = True,
+        dry_run: bool = False,
+    ) -> dict[str, Any]:
+        """Drive bounded ticks until terminal state, iteration cap, timeout, or idle."""
+        if not (cmd_template or "").strip():
+            raise ValueError("cmd_template is required")
+        if max_iterations < 1:
+            raise ValueError("max_iterations must be >= 1")
+        if max_per_tick < 1:
+            raise ValueError("max_per_tick must be >= 1")
+        if poll_interval < 0:
+            raise ValueError("poll_interval must be >= 0")
+        if timeout_seconds < 0:
+            raise ValueError("timeout_seconds must be >= 0")
+        if backend not in ("process", "tmux"):
+            raise ValueError(f"unknown backend {backend!r}")
+
+        started_at = time.monotonic()
+        ticks: list[dict[str, Any]] = []
+        state = self.status()
+        if state["status"] in TEAMWORK_TERMINAL_STATES:
+            return {
+                "status": state["status"],
+                "iterations": 0,
+                "ticks": ticks,
+                "stop_reason": "terminal_state",
+                "final_state": state,
+            }
+
+        stop_reason = "max_iterations"
+        for iteration in range(1, max_iterations + 1):
+            if timeout_seconds > 0 and (time.monotonic() - started_at) >= timeout_seconds:
+                stop_reason = "timeout"
+                break
+
+            before_status = state["status"]
+            before_head = self.board.head() if hasattr(self.board, "head") else None
+            tick_res = self.tick(
+                cmd_template,
+                max_n=max_per_tick,
+                backend=backend,
+                dry_run=dry_run,
+            )
+            ticks.append({"iteration": iteration, **tick_res})
+            state = self.status()
+
+            if state["status"] in TEAMWORK_TERMINAL_STATES:
+                stop_reason = "terminal_state"
+                break
+
+            if dry_run:
+                stop_reason = "dry_run"
+                break
+
+            after_head = self.board.head() if hasattr(self.board, "head") else None
+            if "progressed" in tick_res:
+                tick_progressed = bool(tick_res["progressed"])
+            else:
+                tick_progressed = bool(
+                    any(r.get("started") for r in (tick_res.get("results") or []))
+                    or tick_res.get("harvested")
+                    or tick_res.get("started")
+                )
+            state_changed = (state["status"] != before_status) or (
+                before_head is not None and after_head != before_head
+            )
+            made_progress = tick_progressed or state_changed
+
+            idle_kind = (tick_res.get("idle") or {}).get("kind")
+            if stop_on_idle and not made_progress and idle_kind != "running":
+                stop_reason = "idle"
+                break
+
+            if iteration >= max_iterations:
+                stop_reason = "max_iterations"
+                break
+
+            if timeout_seconds > 0 and (time.monotonic() - started_at) >= timeout_seconds:
+                stop_reason = "timeout"
+                break
+
+            if poll_interval > 0:
+                if timeout_seconds > 0:
+                    remaining = timeout_seconds - (time.monotonic() - started_at)
+                    if remaining <= 0:
+                        stop_reason = "timeout"
+                        break
+                    time.sleep(min(poll_interval, remaining))
+                else:
+                    time.sleep(poll_interval)
+
+        return {
+            "status": state["status"],
+            "iterations": len(ticks),
+            "ticks": ticks,
+            "stop_reason": stop_reason,
+            "final_state": state,
         }

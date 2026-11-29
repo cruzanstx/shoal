@@ -222,6 +222,135 @@ def main() -> int:
         check("m2 brief avoids @m2-auditor CC", "@m2-auditor" not in m2_brief, True)
         check("m2 brief uses backticked gate names",
               "`m2-critic`" in m2_brief and "`m2-challenger`" in m2_brief and "`m2-auditor`" in m2_brief, True)
+
+        print("teamwork — bounded run_loop (completion, max_iterations, idle, dry_run, timeout)")
+        # 1. Already terminal -> 0 iterations
+        done_res = tw.run_loop("echo noop")
+        check("already-completed teamwork stops immediately",
+              (done_res["status"], done_res["iterations"], done_res["stop_reason"]),
+              ("completed", 0, "terminal_state"))
+
+        # 2. Fresh board: run_loop reaches completion across 3 ticks
+        tw_loop_dir = tempfile.mkdtemp(prefix="shoal-tw-loop-")
+        try:
+            lb = BoardCls(tw_loop_dir)
+            ltw = teamwork.TeamworkBoard(lb)
+            ltw.init_teamwork(
+                goal="Loop completion test",
+                spec="# Loop Spec",
+                milestones=[{"id": "m1", "title": "Core", "acceptance": "Tests pass"}],
+            )
+            ltw.start_milestone("m1")
+
+            call_idx = {"n": 0}
+
+            def _progress_to_complete(cmd_template, *, max_n=3, backend="process", dry_run=False):
+                call_idx["n"] += 1
+                if call_idx["n"] == 3:
+                    ltw.record_gate_verdict("m1", "critic", "pass", "aaa1111")
+                    ltw.record_gate_verdict("m1", "challenger", "pass", "aaa1111")
+                    ltw.record_gate_verdict("m1", "auditor", "pass", "aaa1111", evidence_log="turn.log rc=0")
+                    ltw.complete_milestone("m1", "Done", current_sha="aaa1111")
+                    ltw.record_gate_verdict("final", "success-auditor", "pass", "aaa1111")
+                return {
+                    "dry_run": dry_run,
+                    "batch": ["orch-m1"],
+                    "candidates": ["orch-m1"],
+                    "results": [{"name": "orch-m1", "started": True, "rc": 0}],
+                    "events": [],
+                    "harvested": [],
+                    "idle": None,
+                    "started": 1,
+                    "progressed": True,
+                }
+
+            orig_tick = ltw.tick
+            ltw.tick = _progress_to_complete  # type: ignore[method-assign]
+            res_done = ltw.run_loop("echo {name}", max_iterations=10, max_per_tick=2)
+            check("run_loop reaches completed state", res_done["status"], "completed")
+            check("run_loop stops with terminal_state", res_done["stop_reason"], "terminal_state")
+            check("run_loop ran exactly 3 iterations", res_done["iterations"], 3)
+            check("run_loop recorded 3 ticks", len(res_done["ticks"]), 3)
+            check("run_loop returns final_state", res_done["final_state"]["status"], "completed")
+            ltw.tick = orig_tick  # type: ignore[method-assign]
+        finally:
+            shutil.rmtree(tw_loop_dir, ignore_errors=True)
+
+        # 3. max_iterations bound + idle stop + stop_on_idle=False + dry_run + timeout
+        tw_bound_dir = tempfile.mkdtemp(prefix="shoal-tw-bound-")
+        try:
+            bb = BoardCls(tw_bound_dir)
+            btw = teamwork.TeamworkBoard(bb)
+            btw.init_teamwork(
+                goal="Loop bounds test",
+                spec="# Bounds Spec",
+                milestones=[{"id": "m1", "title": "Work", "acceptance": "OK"}],
+            )
+            btw.start_milestone("m1")
+
+            # Always makes progress but never completes -> hits max_iterations
+            btw.tick = lambda cmd, **kw: {  # type: ignore[method-assign]
+                "dry_run": kw.get("dry_run", False),
+                "batch": ["orch-m1"],
+                "results": [{"name": "orch-m1", "started": True, "rc": 0}],
+                "progressed": True,
+                "idle": None,
+            }
+            res_cap = btw.run_loop("echo {name}", max_iterations=3, max_per_tick=2)
+            check("run_loop hits max_iterations",
+                  (res_cap["stop_reason"], res_cap["iterations"], res_cap["status"]),
+                  ("max_iterations", 3, "active"))
+
+            # dry_run stops after 1 preview tick
+            res_dry = btw.run_loop("echo {name}", max_iterations=5, dry_run=True)
+            check("run_loop dry_run stops after 1 tick",
+                  (res_dry["stop_reason"], res_dry["iterations"]),
+                  ("dry_run", 1))
+
+            # Idle tick -> stops immediately when stop_on_idle=True
+            btw.tick = lambda cmd, **kw: {  # type: ignore[method-assign]
+                "dry_run": False,
+                "batch": [],
+                "results": [],
+                "progressed": False,
+                "idle": {"kind": "quiescent"},
+            }
+            res_idle = btw.run_loop("echo {name}", max_iterations=5, stop_on_idle=True)
+            check("run_loop stops on idle",
+                  (res_idle["stop_reason"], res_idle["iterations"]),
+                  ("idle", 1))
+
+            # Idle tick with stop_on_idle=False -> runs until max_iterations
+            res_noidle = btw.run_loop("echo {name}", max_iterations=3, stop_on_idle=False)
+            check("run_loop ignores idle when stop_on_idle=False",
+                  (res_noidle["stop_reason"], res_noidle["iterations"]),
+                  ("max_iterations", 3))
+
+            # Timeout bound
+            def _slow_tick(cmd, **kw):
+                import time as _t
+                _t.sleep(0.02)
+                return {"dry_run": False, "batch": ["orch-m1"], "results": [{"started": True}], "progressed": True}
+
+            btw.tick = _slow_tick  # type: ignore[method-assign]
+            res_to = btw.run_loop("echo {name}", max_iterations=50, timeout_seconds=0.03)
+            check("run_loop stops on timeout", res_to["stop_reason"], "timeout")
+            check("run_loop timeout ran fewer than max_iterations", res_to["iterations"] < 50, True)
+
+            # Real engine.Board tick + run_loop with stub_worker.sh
+            if hasattr(bb, "waking_messages"):
+                real_tw = teamwork.TeamworkBoard(bb)
+                stub_cmd = (
+                    f"bash {os.path.join(HERE, 'stub_worker.sh')} "
+                    "--name {name} --prompt {prompt} --root {root} --mode star"
+                )
+                real_res = real_tw.run_loop(stub_cmd, max_iterations=5, max_per_tick=2, stop_on_idle=True)
+                check("real engine run_loop drains pending work then stops on idle",
+                      real_res["stop_reason"], "idle")
+                check("real engine run_loop executed at least one worker turn",
+                      any(t.get("started", 0) > 0 for t in real_res["ticks"]), True)
+        finally:
+            shutil.rmtree(tw_bound_dir, ignore_errors=True)
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 

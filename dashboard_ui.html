@@ -548,6 +548,36 @@
       cursor: pointer;
     }
     .badge-sha:hover { border-color: var(--accent); color: var(--accent); }
+    .badge-model {
+      background: var(--violet-soft);
+      border-color: rgba(168, 85, 247, 0.38);
+      color: var(--violet);
+    }
+    .badge-model-default {
+      background: var(--bg-subtle);
+      border-style: dashed;
+      border-color: var(--border-strong);
+      color: var(--text-secondary);
+    }
+    .model-bar {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-wrap: wrap;
+      margin-bottom: 12px;
+      padding: 8px 11px;
+      border-radius: var(--radius-sm);
+      background: var(--bg-elev);
+      border: 1px solid var(--border);
+    }
+    .model-bar-label {
+      font-size: 11px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+      color: var(--text-muted);
+      margin-right: 4px;
+    }
 
     /* Topology Tree */
     .tree-root-card {
@@ -1587,6 +1617,7 @@
         activeTab: "topology",
         topologyMode: "tree",     // "tree" | "grid"
         memberFilter: "all",      // "all" | "active" | "killed"
+        modelFilter: "all",       // "all" | "<model>"
         collapsedNodes: new Set(),
         openSummaries: new Set(),
         channelFilter: "all",
@@ -1928,6 +1959,7 @@
         state.lastModelSyncedMember = "";
         state.logCache = {};
         state.channelFilter = "all";
+        state.modelFilter = "all";
         state.draftPostChannel = "";
         $boardSelect.value = state.currentRoot;
 
@@ -2064,6 +2096,36 @@
         return map;
       }
 
+      function modelSvg() {
+        return '<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="4" width="16" height="16" rx="2"/><rect x="9" y="9" width="6" height="6"/><line x1="9" y1="1" x2="9" y2="4"/><line x1="15" y1="1" x2="15" y2="4"/><line x1="9" y1="20" x2="9" y2="23"/><line x1="15" y1="20" x2="15" y2="23"/><line x1="20" y1="9" x2="23" y2="9"/><line x1="20" y1="14" x2="23" y2="14"/><line x1="1" y1="9" x2="4" y2="9"/><line x1="1" y1="14" x2="4" y2="14"/></svg>';
+      }
+
+      function memberEffectiveModel(m) {
+        if (!m) return "";
+        if (m.effective_model) return String(m.effective_model);
+        if (m.model) return String(m.model);
+        var meta = (state.snapshot && state.snapshot.meta) || {};
+        return String(meta.default_model || "");
+      }
+
+      function renderModelBadge(m, compact) {
+        if (!m) return "";
+        var eff = memberEffectiveModel(m);
+        var explicit = Boolean(m.model);
+        var runner = m.runner || (!explicit && m.effective_runner ? m.effective_runner : "");
+        if (!eff && !runner) {
+          return compact ? "" : '<span class="badge badge-model-default" title="No model configured">model: unset</span>';
+        }
+        var label = eff || runner;
+        if (!compact && m.runner && eff) label = eff + " · " + m.runner;
+        var suffix = (!explicit && eff) ? " (default)" : "";
+        var cls = explicit ? "badge-model" : "badge-model-default";
+        var tip = explicit
+          ? ("Explicit model: " + eff + (m.runner ? " via " + m.runner : ""))
+          : ("Inherited Hermes default: " + eff + (runner ? " (" + runner + ")" : ""));
+        return '<span class="badge ' + cls + '" title="' + esc(tip) + '">' + modelSvg() + ' ' + esc(label + suffix) + '</span>';
+      }
+
       function renderMemberCard(m) {
         var st = stateInfo(m);
         var selected = state.selectedMember === m.name ? " selected" : "";
@@ -2077,10 +2139,8 @@
         var ws = m.workspace || "inherit";
         badges.push('<span class="badge badge-ws-' + esc(ws) + '" title="Workspace mode">' + esc(ws) + '</span>');
 
-        if (m.model || m.runner) {
-          var mr = [m.model, m.runner].filter(Boolean).join(" / ");
-          badges.push('<span class="badge" title="Configured model / runner">' + esc(mr) + '</span>');
-        }
+        var mBadge = renderModelBadge(m, false);
+        if (mBadge) badges.push(mBadge);
         if (m.forked_from) {
           badges.push('<span class="badge badge-fork" title="Forked context from @' + esc(m.forked_from) + '">forked ← @' + esc(m.forked_from) + '</span>');
         }
@@ -2160,6 +2220,31 @@
             '<div class="stat-card"><span class="stat-label">Wake Pending</span><span class="stat-val">' + pending + '</span></div>' +
           '</div>';
 
+        // Models-by-Agent summary & filter strip
+        var modelCounts = {};
+        members.forEach(function (m) {
+          var key = memberEffectiveModel(m) || "(unset)";
+          modelCounts[key] = (modelCounts[key] || 0) + 1;
+        });
+        var modelKeys = Object.keys(modelCounts).sort();
+        if (state.modelFilter !== "all" && !modelCounts[state.modelFilter]) {
+          state.modelFilter = "all";
+        }
+        if (modelKeys.length) {
+          var defaultModel = (snap.meta && snap.meta.default_model) || "";
+          html +=
+            '<div class="model-bar">' +
+              '<span class="model-bar-label">Models</span>' +
+              '<button type="button" class="chip-btn ' + (state.modelFilter === "all" ? "active" : "") + '" data-modelfilter="all">All (' + members.length + ')</button>' +
+              modelKeys.map(function (mk) {
+                var isDef = defaultModel && mk === defaultModel;
+                return '<button type="button" class="chip-btn mono ' + (state.modelFilter === mk ? "active" : "") + '" data-modelfilter="' + esc(mk) + '" title="Filter agents using ' + esc(mk) + '">' +
+                  modelSvg() + ' ' + esc(mk) + (isDef ? ' ★' : '') + ' (' + modelCounts[mk] + ')' +
+                '</button>';
+              }).join("") +
+            '</div>';
+        }
+
         // Filter & view mode toolbar
         html +=
           '<div class="toolbar">' +
@@ -2176,8 +2261,12 @@
 
         var filtered = members.filter(function (m) {
           var isKilled = Boolean(m.killed || m.state === "killed");
-          if (state.memberFilter === "active") return !isKilled;
-          if (state.memberFilter === "killed") return isKilled;
+          if (state.memberFilter === "active" && isKilled) return false;
+          if (state.memberFilter === "killed" && !isKilled) return false;
+          if (state.modelFilter !== "all") {
+            var mk = memberEffectiveModel(m) || "(unset)";
+            if (mk !== state.modelFilter) return false;
+          }
           return true;
         });
 
@@ -2439,7 +2528,8 @@
               logBadge = '<span class="badge badge-warn" title="Auditor missing turn.log evidence">no log</span>';
             }
             var gateMemberName = m.id + "-" + role;
-            var hasMember = Boolean(findMember(gateMemberName));
+            var gateMemberObj = findMember(gateMemberName);
+            var hasMember = Boolean(gateMemberObj);
             return (
               '<div class="gate-cell ' + esc(vState) + '">' +
                 '<div class="gate-cell-head">' +
@@ -2447,6 +2537,7 @@
                     (hasMember ? 'data-select-member="' + esc(gateMemberName) + '"' : '') + '>' + esc(role) + '</span>' +
                   '<span class="badge ' + vCls + '">' + esc(vState.toUpperCase()) + '</span>' +
                 '</div>' +
+                (gateMemberObj ? '<div style="display:flex;align-items:center;gap:4px;flex-wrap:wrap">' + renderModelBadge(gateMemberObj, true) + '</div>' : '') +
                 '<div style="display:flex;align-items:center;gap:5px;flex-wrap:wrap">' +
                   (v && v.sha ? '<span class="badge badge-sha" data-copy="' + esc(v.sha) + '" title="Full SHA: ' + esc(v.sha) + '">' + esc(shortSha(v.sha)) + '</span>' : '<span class="muted mono" style="font-size:11px">no sha</span>') +
                   logBadge +
@@ -2458,11 +2549,15 @@
           }).join("");
 
           var workersChips = (m.workers || []).map(function (w) {
-            var exists = Boolean(findMember(w));
-            return '<span class="badge ' + (exists ? "clickable-pill" : "") + '" ' + (exists ? 'data-select-member="' + esc(w) + '"' : '') + '>@' + esc(w) + '</span>';
+            var wObj = findMember(w);
+            var exists = Boolean(wObj);
+            var wModel = wObj ? memberEffectiveModel(wObj) : "";
+            return '<span class="badge ' + (exists ? "clickable-pill" : "") + '" ' + (exists ? 'data-select-member="' + esc(w) + '"' : '') + '>@' + esc(w) + (wModel ? ' · ' + esc(wModel) : '') + '</span>';
           }).join("");
 
-          var orchExists = m.orchestrator && Boolean(findMember(m.orchestrator));
+          var orchObj = m.orchestrator ? findMember(m.orchestrator) : null;
+          var orchExists = Boolean(orchObj);
+          var orchModel = orchObj ? memberEffectiveModel(orchObj) : "";
           var isOpen = state.openSummaries.has(m.id);
 
           html +=
@@ -2473,7 +2568,7 @@
                     '<span class="badge badge-role-orchestrator">' + esc(m.id) + '</span>' +
                     '<span class="badge ' + mStatusCls + '">' + esc(m.status || "pending") + '</span>' +
                     '<span class="badge clickable-pill" data-jump-channel="' + esc(m.channel || m.id) + '" title="Filter board feed to #' + esc(m.channel || m.id) + '">#' + esc(m.channel || m.id) + '</span>' +
-                    (m.orchestrator ? '<span class="badge ' + (orchExists ? "clickable-pill" : "") + '" ' + (orchExists ? 'data-select-member="' + esc(m.orchestrator) + '"' : '') + '>@' + esc(m.orchestrator) + '</span>' : '') +
+                    (m.orchestrator ? '<span class="badge ' + (orchExists ? "clickable-pill" : "") + '" ' + (orchExists ? 'data-select-member="' + esc(m.orchestrator) + '"' : '') + '>@' + esc(m.orchestrator) + (orchModel ? ' · ' + esc(orchModel) : '') + '</span>' : '') +
                     (m.landed_sha ? '<span class="badge badge-sha" data-copy="' + esc(m.landed_sha) + '" title="Landed SHA: ' + esc(m.landed_sha) + '">landed ' + esc(shortSha(m.landed_sha)) + '</span>' : '') +
                   '</div>' +
                   '<h3 class="milestone-title">' + esc(m.title || m.id) + '</h3>' +
@@ -2535,8 +2630,10 @@
               ? '<span class="badge badge-pass">UNBROKEN</span>'
               : (v === "broken" ? '<span class="badge badge-fail">BROKEN</span>' : '<span class="badge badge-warn">PENDING</span>');
 
-            var coderExists = r.coder && Boolean(findMember(r.coder));
-            var breakerExists = r.breaker && Boolean(findMember(r.breaker));
+            var coderObj = r.coder ? findMember(r.coder) : null;
+            var breakerObj = r.breaker ? findMember(r.breaker) : null;
+            var coderExists = Boolean(coderObj);
+            var breakerExists = Boolean(breakerObj);
 
             return (
               '<div class="round-card ' + rCls + '">' +
@@ -2544,9 +2641,11 @@
                   '<div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">' +
                     '<span class="badge">r' + esc(r.round) + '</span>' +
                     (r.coder ? '<span class="badge badge-role-worker ' + (coderExists ? "clickable-pill" : "") + '" ' + (coderExists ? 'data-select-member="' + esc(r.coder) + '"' : '') + '>@' + esc(r.coder) + '</span>' : '') +
+                    (coderObj ? renderModelBadge(coderObj, true) : (run.coder_model ? '<span class="badge badge-model">' + modelSvg() + ' ' + esc(run.coder_model) + '</span>' : '')) +
                     (r.candidate_sha ? '<span class="badge badge-sha" data-copy="' + esc(r.candidate_sha) + '" title="Candidate SHA: ' + esc(r.candidate_sha) + '">SHA ' + esc(shortSha(r.candidate_sha)) + '</span>' : '<span class="muted mono" style="font-size:11px">no candidate SHA yet</span>') +
                     '<span>→</span>' +
                     (r.breaker ? '<span class="badge badge-role-challenger ' + (breakerExists ? "clickable-pill" : "") + '" ' + (breakerExists ? 'data-select-member="' + esc(r.breaker) + '"' : '') + '>@' + esc(r.breaker) + '</span>' : '') +
+                    (breakerObj ? renderModelBadge(breakerObj, true) : (run.breaker_model ? '<span class="badge badge-model">' + modelSvg() + ' ' + esc(run.breaker_model) + '</span>' : '')) +
                     vBadge +
                     (r.evidence_log ? '<span class="badge badge-pass" title="' + esc(r.evidence_log) + '">log ✓</span>' : '') +
                   '</div>' +
@@ -2639,13 +2738,15 @@
         var msgsHtml = visibleMsgs.length
           ? visibleMsgs.map(function (msg) {
               var ch = msg.channel || "main";
-              var inRoster = Boolean(findMember(msg.agent));
+              var authorObj = findMember(msg.agent);
+              var inRoster = Boolean(authorObj);
               return (
                 '<div class="msg-row">' +
                   '<div class="msg-head">' +
                     '<div class="msg-meta">' +
                       '<span class="msg-seq">#' + esc(msg.seq) + '</span>' +
                       '<span class="msg-author ' + (inRoster ? "clickable" : "") + '" ' + (inRoster ? 'data-select-member="' + esc(msg.agent) + '"' : '') + '>@' + esc(msg.agent || "unknown") + '</span>' +
+                      (authorObj ? renderModelBadge(authorObj, true) : '') +
                       '<span class="msg-ch" data-chfilter="' + esc(ch) + '">#' + esc(ch) + '</span>' +
                     '</div>' +
                     '<span class="msg-ts">' + esc(msg.ts || "") + '</span>' +
@@ -2789,11 +2890,18 @@
         }
         $inspBadges.innerHTML = badges.join("");
 
+        var effModel = memberEffectiveModel(m);
+        var modelDisp = m.model
+          ? m.model
+          : (effModel ? (effModel + " (Hermes default)") : "(unset)");
+        var runnerDisp = m.runner
+          ? m.runner
+          : (m.effective_runner ? (m.effective_runner + " (default)") : "(default)");
         $inspKv.innerHTML =
           '<div class="kv-item"><span class="kv-label">Cursor</span><span class="kv-val">#' + esc(m.cursor || 0) + ' (' + esc(m.wake_mode || "mentions") + ')</span></div>' +
           '<div class="kv-item"><span class="kv-label">Added By</span><span class="kv-val">@' + esc(m.added_by || "coordinator") + '</span></div>' +
-          '<div class="kv-item"><span class="kv-label">Model</span><span class="kv-val">' + esc(m.model || "(default)") + '</span></div>' +
-          '<div class="kv-item"><span class="kv-label">Runner</span><span class="kv-val">' + esc(m.runner || "(default)") + '</span></div>' +
+          '<div class="kv-item"><span class="kv-label">Model</span><span class="kv-val" title="' + esc(modelDisp) + '">' + esc(modelDisp) + '</span></div>' +
+          '<div class="kv-item"><span class="kv-label">Runner</span><span class="kv-val" title="' + esc(runnerDisp) + '">' + esc(runnerDisp) + '</span></div>' +
           '<div class="kv-item" style="grid-column:span 2"><span class="kv-label">Channels</span><span class="kv-val">' + esc((m.channels || []).map(function (c) { return "#" + c; }).join(" ") || "#main") + '</span></div>';
 
         // Fork tab visibility
@@ -3024,6 +3132,14 @@
           state.channelFilter = jumpCh.getAttribute("data-jump-channel") || "all";
           state.draftPostChannel = state.channelFilter !== "all" ? state.channelFilter : "main";
           switchTab("feed");
+          return;
+        }
+
+        // Model filter
+        var modelfEl = target.closest("[data-modelfilter]");
+        if (modelfEl) {
+          state.modelFilter = modelfEl.getAttribute("data-modelfilter") || "all";
+          renderAll();
           return;
         }
 

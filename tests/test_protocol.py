@@ -10,7 +10,18 @@ import sys
 import tempfile
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from swarm import Board, _build_worker_env, addresses, channel_mentions, mentions, named, run_worker  # noqa: E402
+from swarm import (  # noqa: E402
+    Board,
+    _build_worker_argv,
+    _build_worker_env,
+    addresses,
+    channel_mentions,
+    mentions,
+    named,
+    parse_session_id,
+    parse_session_id_from_log,
+    run_worker,
+)
 
 FAILS = []
 
@@ -162,6 +173,192 @@ try:
     finally:
         if prev_pybc is not None:
             os.environ["PYTHONDONTWRITEBYTECODE"] = prev_pybc
+
+    print("\nsession_id parsing — present, absent, malformed/multiline")
+    check("plain session_id",
+          parse_session_id("done\nsession_id: 20261129_175400_abc123\n"),
+          "20261129_175400_abc123")
+    check("punctuation in session_id",
+          parse_session_id("session_id: a.b:c-d_1\r\n"), "a.b:c-d_1")
+    check("compact without space",
+          parse_session_id("session_id:compact-1"), "compact-1")
+    check("case insensitive",
+          parse_session_id("  SESSION_ID:   Case-1  \n"), "Case-1")
+    check("ansi escape stripped",
+          parse_session_id("\x1b[2msession_id: ansi-sess-1\x1b[0m\n"),
+          "ansi-sess-1")
+    check("prefixed line",
+          parse_session_id("hermes: session_id: pref-42\n"), "pref-42")
+    check("multiple occurrences picks last",
+          parse_session_id("session_id: first-1\nwork\nsession_id: second-2\n"),
+          "second-2")
+    check("absent returns empty",
+          parse_session_id("ordinary output\nno session here\n"), "")
+    check("empty value before newline does not capture next line",
+          parse_session_id("session_id:\nnext_line_token\n"), "")
+    check("spaces only before newline does not capture next line",
+          parse_session_id("session_id:   \nnext_line_token\n"), "")
+    check("path traversal rejected",
+          parse_session_id("session_id: ../etc/passwd\n"), "")
+    check("shell metachar rejected",
+          parse_session_id("session_id: abc;rm\n"), "")
+    check("multi-word value rejected",
+          parse_session_id("session_id: two words\n"), "")
+    check("leading hyphen rejected",
+          parse_session_id("session_id: -flag\n"), "")
+    check("dotdot rejected",
+          parse_session_id("session_id: ..\n"), "")
+    check("prefix rune rejected",
+          parse_session_id("my_session_id: nope-1\n"), "")
+
+    log_parse_path = os.path.join(tmp, "parse_turn.log")
+    check("missing log file returns empty",
+          parse_session_id_from_log(log_parse_path), "")
+    with open(log_parse_path, "w", encoding="utf-8") as f:
+        f.write("===== 2026-11-29 17:00:00 rc=0 1.0s waking=1\nsession_id: old-1\n")
+        off1 = f.tell()
+        f.write("===== 2026-11-29 17:01:00 rc=0 1.0s waking=2\nno id on turn 2\n")
+    check("parse_session_id_from_log full reads old-1",
+          parse_session_id_from_log(log_parse_path), "old-1")
+    check("parse_session_id_from_log start_offset ignores prior turn",
+          parse_session_id_from_log(log_parse_path, start_offset=off1), "")
+    check("parse_session_id_from_log last_turn_only ignores prior turn",
+          parse_session_id_from_log(log_parse_path, last_turn_only=True), "")
+
+    print("\nwarm-session continuity — resume=False default vs resume=True opt-in")
+    b_res = Board(os.path.join(tmp, "resume-test"))
+    b_res.init("resume test")
+    b_res.add("cold", "cold wake worker")
+    b_res.add("warm", "warm session worker", resume=True)
+
+    cold_meta = b_res.load()["members"]["cold"]
+    warm_meta = b_res.load()["members"]["warm"]
+    check("resume defaults to False", cold_meta.get("resume"), False)
+    check("resume=True persisted", warm_meta.get("resume"), True)
+    check("last_session_id initialized empty", cold_meta.get("last_session_id"), "")
+    st_res = {m["name"]: m for m in b_res.member_status()["members"]}
+    check("member_status surfaces resume=False", st_res["cold"]["resume"], False)
+    check("member_status surfaces resume=True", st_res["warm"]["resume"], True)
+    check("member_status surfaces last_session_id", st_res["warm"]["last_session_id"], "")
+
+    # Helper worker script that echoes its argv and emits a turn-indexed session_id
+    echo_script = os.path.join(tmp, "echo_session.py")
+    with open(echo_script, "w", encoding="utf-8") as f:
+        f.write(
+            "import json, os, sys\n"
+            "args = sys.argv[1:]\n"
+            "emit = os.environ.get('TEST_EMIT_SID', '')\n"
+            "print('ARGV=' + json.dumps(args))\n"
+            "if emit:\n"
+            "    print('session_id: ' + emit)\n"
+        )
+
+    # Cold worker: even after emitting session_id on turn 1, turn 2 NEVER injects resume args
+    b_res.post("coordinator", "@cold turn 1")
+    os.environ["TEST_EMIT_SID"] = "cold-sess-1"
+    try:
+        r_c1 = run_worker(b_res, "cold",
+                          f"{sys.executable} {echo_script} {{resume_args}} --sid={{session_id}}",
+                          backend="process")
+    finally:
+        os.environ.pop("TEST_EMIT_SID", None)
+    check("cold turn 1 rc=0", r_c1.get("rc"), 0)
+    check("cold turn 1 records last_session_id safely",
+          b_res.load()["members"]["cold"].get("last_session_id"), "cold-sess-1")
+    b_res.post("coordinator", "@cold turn 2")
+    r_c2 = run_worker(b_res, "cold",
+                      f"{sys.executable} {echo_script} {{resume_args}} --sid={{session_id}}",
+                      backend="process")
+    check("cold turn 2 never passes --resume or session_id",
+          'ARGV=["--sid="]' in (r_c2.get("stdout") or ""), True)
+    cold_meta2 = b_res.load()["members"]["cold"]
+    check("cold _build_worker_argv never auto-injects --resume for hermes chat",
+          _build_worker_argv(b_res, "cold", "hermes chat -Q --query-file /tmp/p.md", cold_meta2),
+          ["hermes", "chat", "-Q", "--query-file", "/tmp/p.md"])
+    b_res.post("coordinator", "@cold turn 3 dry")
+    r_cdry = run_worker(b_res, "cold", "hermes chat -Q --query-file {prompt}",
+                        dry_run=True, backend="process")
+    check("cold dry_run never injects --resume",
+          "--resume" not in r_cdry.get("would_run", ""), True)
+
+    # Warm worker: turn 1 captures session_id, turn 2 injects --resume via {resume_args}
+    b_res.post("coordinator", "@warm turn 1")
+    os.environ["TEST_EMIT_SID"] = "warm-sess-1"
+    try:
+        r_w1 = run_worker(b_res, "warm",
+                          f"{sys.executable} {echo_script} {{resume_args}} --tag=t1",
+                          backend="process")
+    finally:
+        os.environ.pop("TEST_EMIT_SID", None)
+    check("warm turn 1 rc=0", r_w1.get("rc"), 0)
+    check("warm turn 1 has no --resume yet",
+          'ARGV=["--tag=t1"]' in (r_w1.get("stdout") or ""), True)
+    check("warm turn 1 captured session_id",
+          b_res.load()["members"]["warm"].get("last_session_id"), "warm-sess-1")
+    check("member_status reflects captured last_session_id",
+          b_res.member_status("warm")["members"][0]["last_session_id"], "warm-sess-1")
+
+    b_res.post("coordinator", "@warm turn 2")
+    os.environ["TEST_EMIT_SID"] = "warm-sess-2"
+    try:
+        r_w2 = run_worker(b_res, "warm",
+                          f"{sys.executable} {echo_script} {{resume_args}} --tag=t2",
+                          backend="process")
+    finally:
+        os.environ.pop("TEST_EMIT_SID", None)
+    check("warm turn 2 rc=0", r_w2.get("rc"), 0)
+    check("warm turn 2 injected --resume warm-sess-1 via {resume_args}",
+          'ARGV=["--resume", "warm-sess-1", "--tag=t2"]' in (r_w2.get("stdout") or ""), True)
+    check("warm turn 2 updated last_session_id",
+          b_res.load()["members"]["warm"].get("last_session_id"), "warm-sess-2")
+
+    # {session_id} placeholder support
+    b_res.post("coordinator", "@warm turn 3")
+    r_w3 = run_worker(b_res, "warm",
+                      f"{sys.executable} {echo_script} --sid={{session_id}}",
+                      backend="process")
+    check("warm turn 3 passes {session_id} placeholder",
+          'ARGV=["--sid=warm-sess-2"]' in (r_w3.get("stdout") or ""), True)
+
+    # Auto-injection for `hermes chat` when {resume_args} is omitted
+    warm_meta2 = b_res.load()["members"]["warm"]
+    check("auto-inject --resume for hermes chat",
+          _build_worker_argv(b_res, "warm", "hermes chat -Q --query-file /tmp/p.md", warm_meta2),
+          ["hermes", "chat", "--resume", "warm-sess-2", "-Q", "--query-file", "/tmp/p.md"])
+    check("auto-inject --resume for hermes --profile rea chat",
+          _build_worker_argv(b_res, "warm", "hermes --profile rea chat -Q --query-file /tmp/p.md", warm_meta2),
+          ["hermes", "--profile", "rea", "chat", "--resume", "warm-sess-2", "-Q", "--query-file", "/tmp/p.md"])
+    check("no auto-inject for non-chat hermes subcommand",
+          _build_worker_argv(b_res, "warm", "hermes plugins doctor . --ci", warm_meta2),
+          ["hermes", "plugins", "doctor", ".", "--ci"])
+    check("no duplicate --resume when {resume_args} was in template",
+          _build_worker_argv(b_res, "warm", "hermes chat -Q --query-file /tmp/p.md", warm_meta2,
+                             cmd_template="hermes chat {resume_args} -Q --query-file {prompt}"),
+          ["hermes", "chat", "-Q", "--query-file", "/tmp/p.md"])
+    check("no duplicate --resume when --resume already present",
+          _build_worker_argv(b_res, "warm", "hermes chat --resume manual-1 -Q --query-file /tmp/p.md", warm_meta2),
+          ["hermes", "chat", "--resume", "manual-1", "-Q", "--query-file", "/tmp/p.md"])
+    check("no duplicate --resume when -r already present",
+          _build_worker_argv(b_res, "warm", "hermes chat -r manual-1 -Q --query-file /tmp/p.md", warm_meta2),
+          ["hermes", "chat", "-r", "manual-1", "-Q", "--query-file", "/tmp/p.md"])
+    b_res.post("coordinator", "@warm dry check")
+    r_wdry = run_worker(b_res, "warm", "hermes chat -Q --query-file {prompt}",
+                        dry_run=True, backend="process")
+    check("warm dry_run previews auto-injected --resume",
+          "--resume warm-sess-2" in r_wdry.get("would_run", ""), True)
+
+    # reset_session clears last_session_id and prevents stale turn.log resurrection
+    rst = b_res.reset_session("warm")
+    check("reset_session returns previous_session_id", rst.get("previous_session_id"), "warm-sess-2")
+    check("reset_session clears last_session_id",
+          b_res.load()["members"]["warm"].get("last_session_id"), "")
+    r_w4 = run_worker(b_res, "warm",
+                      f"{sys.executable} {echo_script} {{resume_args}} --tag=t4",
+                      backend="process")
+    check("post-reset turn starts cold without --resume",
+          'ARGV=["--tag=t4"]' in (r_w4.get("stdout") or ""), True)
+    check("post-reset turn without session_id does not resurrect old id from turn.log",
+          b_res.load()["members"]["warm"].get("last_session_id"), "")
 finally:
     shutil.rmtree(tmp, ignore_errors=True)
 

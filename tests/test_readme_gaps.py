@@ -102,11 +102,11 @@ try:
     expected_fields = sorted([
         "name", "role", "state", "killed", "cursor", "wake_pending",
         "brief_delivered", "wake_mode", "channels", "model", "runner",
-        "readonly", "added_by", "forked_from", "fail_streak",
-        "last_fail_kind", "retry_after", "workspace",
+        "readonly", "added_by", "forked_from", "resume", "last_session_id",
+        "fail_streak", "last_fail_kind", "retry_after", "workspace",
     ])
     alpha_st = st["members"][0]
-    check("member entry has all 18 required keys", sorted(alpha_st.keys()), expected_fields)
+    check("member entry has all 20 required keys", sorted(alpha_st.keys()), expected_fields)
     check("alpha wake_pending == 1", alpha_st["wake_pending"], 1)
     check("alpha model & runner", (alpha_st["model"], alpha_st["runner"]), ("claude-opus", "anthropic"))
     check("alpha fail_streak & kind", (alpha_st["fail_streak"], alpha_st["last_fail_kind"]), (2, "quota"))

@@ -6,11 +6,17 @@ import os
 import shutil
 import sys
 import tempfile
+import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.dirname(HERE))
 
 import boost  # noqa: E402
+
+try:
+    import engine  # type: ignore  # noqa: E402
+except ImportError:
+    engine = None  # type: ignore[assignment]
 
 class ShimBoard:
     def __init__(self, root: str):
@@ -229,6 +235,39 @@ def main() -> int:
               (res_noidle["stop_reason"], res_noidle["iterations"]),
               ("max_iterations", 3))
         br.tick = orig_tick  # type: ignore[method-assign]
+
+        if engine is not None:
+            print("boost — wall-clock timeout_seconds kills hanging worker")
+            boost_hang_dir = tempfile.mkdtemp(prefix="shoal-boost-hang-")
+            try:
+                hb = engine.Board(boost_hang_dir)
+                hbr = boost.BoostRunner(hb)
+                hbr.start("hang1", "Wall-clock timeout test", max_rounds=2)
+                t0 = time.monotonic()
+                hang_res = hbr.run_loop(
+                    "hang1",
+                    'bash -c "sleep 30; echo done"',
+                    max_iterations=5,
+                    max_per_tick=1,
+                    timeout_seconds=1.0,
+                )
+                elapsed = time.monotonic() - t0
+                check("boost hanging worker stops with timeout",
+                      hang_res["stop_reason"], "timeout")
+                check("boost hanging worker returns in < 5s wall clock",
+                      elapsed < 5.0, True)
+                first_results = hang_res["ticks"][0]["results"] if hang_res["ticks"] else []
+                check("boost hanging worker timed out with rc=124",
+                      bool(first_results) and first_results[0].get("rc") == 124, True)
+                m_state = hb.load()["members"]["boost-hang1-r1-coder"]
+                check("boost timed-out member parked in waiting state",
+                      m_state.get("state"), "waiting")
+                check("boost timed-out member cleared turn_nonce",
+                      m_state.get("turn_nonce") or "", "")
+                check("boost timed-out member kept brief undelivered for recovery",
+                      bool(m_state.get("brief_delivered")), False)
+            finally:
+                shutil.rmtree(boost_hang_dir, ignore_errors=True)
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 

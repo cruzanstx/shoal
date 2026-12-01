@@ -41,6 +41,7 @@ import json
 import os
 import re
 import shlex
+import signal
 import subprocess
 import sys
 import time
@@ -60,6 +61,7 @@ ALL_WAKE_LIMIT = 6
 # A tmux turn has no process handle to wait on, so the wait is a marker poll.
 # Keep it under the process backend's 900 s so a wedged pane fails visibly.
 TMUX_TURN_TIMEOUT = 900.0
+PROCESS_TURN_TIMEOUT = 900.0
 ALL = "*"
 RESERVED = {"main", "all", "here"}
 CHANNEL_RE = re.compile(r"^[a-z][a-z0-9-]{0,23}$")
@@ -1501,7 +1503,8 @@ def _build_worker_argv(board: Board, name: str, cmd: str, m_meta: dict,
 
 
 def run_worker(board: Board, name: str, cmd_template: str, dry_run: bool = False,
-               backend: str = "process") -> dict:
+               backend: str = "process",
+               turn_timeout: float | None = None) -> dict:
     if not board.ready(name):
         return {"name": name, "started": False, "reason": "nothing addressed to it"}
     roster0 = board.load()
@@ -1673,9 +1676,12 @@ def run_worker(board: Board, name: str, cmd_template: str, dry_run: bool = False
         # Persist again: harmless if the callback already did it, and it repairs
         # the case where the pane existed and no turn was typed.
         board.patch_member(name, state="working", turn_nonce=nonce, turn_last=last)
+        wait_timeout = (TMUX_TURN_TIMEOUT if turn_timeout is None
+                        else max(0.0, min(TMUX_TURN_TIMEOUT, float(turn_timeout))))
+        wait_poll = 0.5 if turn_timeout is None else min(0.5, max(0.05, wait_timeout / 4.0))
         try:
-            res = tmuxrun.wait_turn(board.member_dir(name), timeout=TMUX_TURN_TIMEOUT,
-                                    nonce=nonce)
+            res = tmuxrun.wait_turn(board.member_dir(name), timeout=wait_timeout,
+                                    poll=wait_poll, nonce=nonce)
         except Exception as exc:                 # noqa: BLE001 - must never strand a member
             # A turn that dies in the harness still has to park: leaving the
             # roster in `working` blocks every later tick as an orphan.
@@ -1714,6 +1720,19 @@ def run_worker(board: Board, name: str, cmd_template: str, dry_run: bool = False
                     "reason": "turn stalled with no new output; killed and parked "
                               "so the ticket is not silently lost"}
         if not res["ok"]:
+            if turn_timeout is not None and float(turn_timeout) <= TMUX_TURN_TIMEOUT:
+                # Caller-imposed wall-clock deadline expired: stop the turn and
+                # park the member in a recoverable state (matching the process
+                # backend's 124 timeout path).
+                tmuxrun.stop_turn(board.member_dir(name), session)
+                _park(board, name, last, 124, role0, output="worker timeout")
+                board.patch_member(name, turn_nonce="", turn_last=None)
+                return {"name": name, "started": True, "rc": 124, "waking": last,
+                        "backend": "tmux", "session": session,
+                        "attach": tmuxrun.attach_command(session),
+                        "seconds": round(time.time() - started, 1),
+                        "deadline_exceeded": True,
+                        "reason": "worker timeout"}
             # Timeout, not failure: the worker is still running. Parking with a
             # cleared nonce loses its outcome -- when it exits 0 nothing reads the
             # marker, the cursor never advances, and the work is re-run. Leave it
@@ -1736,14 +1755,44 @@ def run_worker(board: Board, name: str, cmd_template: str, dry_run: bool = False
                 "seconds": round(time.time() - started, 1),
                 "stdout": out.strip()[-400:]}
 
+    proc_timeout = (PROCESS_TURN_TIMEOUT if turn_timeout is None
+                    else max(0.001, min(PROCESS_TURN_TIMEOUT, float(turn_timeout))))
+    deadline_exceeded = False
+    rc, out, err = 130, "", "interrupted"
     try:
         argv = _build_worker_argv(board, name, cmd, m_meta, cmd_template=cmd_template)
-        proc = subprocess.run(argv, capture_output=True, text=True,
-                              timeout=900, pass_fds=(lf.fileno(),),
-                              env=_build_worker_env())
-        rc, out, err = proc.returncode, proc.stdout, proc.stderr
-    except subprocess.TimeoutExpired:
-        rc, out, err = 124, "", "worker timeout"
+        with subprocess.Popen(
+            argv,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            pass_fds=(lf.fileno(),),
+            env=_build_worker_env(),
+            start_new_session=True,
+        ) as proc:
+            try:
+                out, err = proc.communicate(timeout=proc_timeout)
+                rc = proc.returncode
+            except subprocess.TimeoutExpired:
+                try:
+                    os.killpg(proc.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+                try:
+                    proc.communicate(timeout=2)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                    proc.wait(timeout=2)
+                rc, out, err = 124, "", "worker timeout"
+                if turn_timeout is not None and float(turn_timeout) <= PROCESS_TURN_TIMEOUT:
+                    deadline_exceeded = True
+            except BaseException:
+                try:
+                    os.killpg(proc.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+                proc.wait()
+                raise
     except (ValueError, OSError, IndexError) as exc:
         # `shlex.split` raises ValueError on an unbalanced quote and subprocess
         # raises OSError/FileNotFoundError for a missing binary. Both used to
@@ -1773,7 +1822,8 @@ def run_worker(board: Board, name: str, cmd_template: str, dry_run: bool = False
             # in `err`. Reporting only stdout made those look like a clean run
             # with no output.
             "stdout": out.strip()[:400],
-            **({"stderr": err.strip()[:400]} if rc != 0 and err.strip() else {})}
+            **({"stderr": err.strip()[:400]} if rc != 0 and err.strip() else {}),
+            **({"deadline_exceeded": True} if deadline_exceeded else {})}
 
 
 # --------------------------------------------------------------------- widestuff
@@ -2361,7 +2411,8 @@ def idle_breakdown(board: Board, roster: dict, orphans: list[str]) -> dict | Non
 
 def run_batch(board: Board, batch: list[str], cmd_template: str,
               backend: str = "process", dry_run: bool = False,
-              events: list[dict] | None = None) -> list[dict]:
+              events: list[dict] | None = None,
+              turn_timeout: float | None = None) -> list[dict]:
     """Run the planned batch. Concurrent: a swarm that runs one member at a time
     never exercises the contention path, which is the whole point of a swarm.
 
@@ -2376,7 +2427,11 @@ def run_batch(board: Board, batch: list[str], cmd_template: str,
 
     def one(n: str) -> dict:
         try:
-            return run_worker(board, n, cmd_template, dry_run=dry_run, backend=backend)
+            if turn_timeout is not None:
+                return run_worker(board, n, cmd_template, dry_run=dry_run,
+                                  backend=backend, turn_timeout=turn_timeout)
+            return run_worker(board, n, cmd_template, dry_run=dry_run,
+                              backend=backend)
         except BaseException as exc:                 # noqa: BLE001
             # BaseException, not Exception: this engine raises SystemExit for
             # policy refusals, and `except Exception` let one member's SystemExit

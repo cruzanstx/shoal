@@ -765,6 +765,7 @@ class TeamworkBoard:
         max_n: int = 3,
         backend: str = "process",
         dry_run: bool = False,
+        turn_timeout: float | None = None,
     ) -> dict[str, Any]:
         """Run one bounded scheduler tick against the underlying swarm board."""
         if not (cmd_template or "").strip():
@@ -773,6 +774,8 @@ class TeamworkBoard:
             raise ValueError(f"unknown backend {backend!r}")
         if max_n < 1:
             raise ValueError("max_n must be >= 1")
+        if turn_timeout is not None and turn_timeout < 0:
+            raise ValueError("turn_timeout must be >= 0")
         eng = _load_engine()
         plan = eng.plan_tick(self.board, max_n=max_n, dry_run=dry_run)
         if dry_run:
@@ -787,12 +790,17 @@ class TeamworkBoard:
                 "started": 0,
                 "progressed": bool(plan["batch"]),
             }
+        batch_kwargs: dict[str, Any] = {
+            "backend": backend,
+            "events": plan["events"],
+        }
+        if turn_timeout is not None:
+            batch_kwargs["turn_timeout"] = turn_timeout
         results = eng.run_batch(
             self.board,
             plan["batch"],
             cmd_template,
-            backend=backend,
-            events=plan["events"],
+            **batch_kwargs,
         )
         started = sum(1 for r in results if r.get("started"))
         harvested = list(plan.get("harvested") or [])
@@ -848,18 +856,21 @@ class TeamworkBoard:
 
         stop_reason = "max_iterations"
         for iteration in range(1, max_iterations + 1):
-            if timeout_seconds > 0 and (time.monotonic() - started_at) >= timeout_seconds:
-                stop_reason = "timeout"
-                break
+            tick_kwargs: dict[str, Any] = {
+                "max_n": max_per_tick,
+                "backend": backend,
+                "dry_run": dry_run,
+            }
+            if timeout_seconds > 0:
+                remaining = timeout_seconds - (time.monotonic() - started_at)
+                if remaining <= 0:
+                    stop_reason = "timeout"
+                    break
+                tick_kwargs["turn_timeout"] = remaining
 
             before_status = state["status"]
             before_head = self.board.head() if hasattr(self.board, "head") else None
-            tick_res = self.tick(
-                cmd_template,
-                max_n=max_per_tick,
-                backend=backend,
-                dry_run=dry_run,
-            )
+            tick_res = self.tick(cmd_template, **tick_kwargs)
             ticks.append({"iteration": iteration, **tick_res})
             state = self.status()
 
@@ -869,6 +880,13 @@ class TeamworkBoard:
 
             if dry_run:
                 stop_reason = "dry_run"
+                break
+
+            if timeout_seconds > 0 and (
+                (time.monotonic() - started_at) >= timeout_seconds
+                or any(r.get("deadline_exceeded") for r in (tick_res.get("results") or []))
+            ):
+                stop_reason = "timeout"
                 break
 
             after_head = self.board.head() if hasattr(self.board, "head") else None
@@ -892,10 +910,6 @@ class TeamworkBoard:
 
             if iteration >= max_iterations:
                 stop_reason = "max_iterations"
-                break
-
-            if timeout_seconds > 0 and (time.monotonic() - started_at) >= timeout_seconds:
-                stop_reason = "timeout"
                 break
 
             if poll_interval > 0:

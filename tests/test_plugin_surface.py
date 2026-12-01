@@ -88,8 +88,9 @@ check("all swarm tools registered", sorted(t["name"] for t in ctx.tools),
        "swarm_join", "swarm_kill", "swarm_land", "swarm_model", "swarm_post",
        "swarm_read", "swarm_reconcile", "swarm_review", "swarm_status",
        "swarm_tick", "swarm_title", "swarm_ui", "swarm_use", "teamwork_gate",
-       "teamwork_init", "teamwork_milestone", "teamwork_status"])
-check("exactly 25 tools registered", len(ctx.tools), 25)
+       "teamwork_init", "teamwork_milestone", "teamwork_run",
+       "teamwork_status"])
+check("exactly 26 tools registered", len(ctx.tools), 26)
 check("one toolset", {t["toolset"] for t in ctx.tools}, {"swarm"})
 check("/swarm, /teamwork, /boost registered",
       [c["name"] for c in ctx.commands], ["swarm", "teamwork", "boost"])
@@ -550,6 +551,19 @@ try:
         check("cli teamwork run --dry-run succeeds",
               (rc, cli_tw_dry["stop_reason"], cli_tw_dry["iterations"]),
               (0, "dry_run", 1))
+
+        # Verify teamwork_run tool schema and handler directly
+        check("teamwork_run requires cmd", tools.TEAMWORK_RUN["parameters"]["required"], ["cmd"])
+        tw_tool_dry = json.loads(tools.handle_teamwork_run({
+            "root": tw_tmp, "cmd": tw_stub_cmd, "max_iterations": 2,
+            "max_per_tick": 2, "backend": "process", "dry_run": True,
+        }))
+        check("teamwork_run tool dry_run succeeds",
+              (tw_tool_dry["stop_reason"], tw_tool_dry["iterations"]),
+              ("dry_run", 1))
+        check("teamwork_run tool rejects empty cmd",
+              "error" in json.loads(tools.handle_teamwork_run({"root": tw_tmp, "cmd": ""})),
+              True)
 
         sl_tw_run = json.loads(plugin._slash_teamwork(
             f'run --root {tw_tmp} --cmd "{tw_stub_cmd}" --max-iterations 4 --max 2 --backend process'

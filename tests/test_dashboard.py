@@ -573,11 +573,29 @@ try:
         check("main() returns 2 on unprotected 0.0.0.0",
               dashboard.main(["--host", "0.0.0.0", "--port", "0"]), 2)
 
+        # Non-loopback + readonly WITHOUT token must STILL be refused
+        ro_lan_err = ""
+        try:
+            dashboard.create_server(host="0.0.0.0", port=0, readonly=True)
+        except ValueError as exc:
+            ro_lan_err = str(exc)
+        check("create_server refuses 0.0.0.0 + readonly without token",
+              "--auth-token" in ro_lan_err and "--readonly" in ro_lan_err, True)
+
+        ro_start_refused = False
+        try:
+            dashboard.start_server(host="0.0.0.0", port=0, readonly=True)
+        except ValueError:
+            ro_start_refused = True
+        check("start_server refuses 0.0.0.0 + readonly without token", ro_start_refused, True)
+        check("main() returns 2 on 0.0.0.0 + --readonly without token",
+              dashboard.main(["--host", "0.0.0.0", "--port", "0", "--readonly"]), 2)
+
         # =====================================================================
-        # 10. --readonly mode (including non-loopback 0.0.0.0 bind)
+        # 10. --readonly mode (loopback open reads; non-loopback requires token)
         # =====================================================================
-        print("--readonly mode — allows reads & 0.0.0.0 bind, rejects all POST /api/* with 403")
-        srv_ro = dashboard.create_server(host="0.0.0.0", port=0, extra_roots=[ba.root], readonly=True)
+        print("--readonly mode — loopback reads open, non-loopback requires token, POST /api/* -> 403")
+        srv_ro = dashboard.create_server(host="127.0.0.1", port=0, extra_roots=[ba.root], readonly=True)
         ro_port = srv_ro.server_address[1]
         ro_url = f"http://127.0.0.1:{ro_port}"
         t_ro = threading.Thread(target=srv_ro.serve_forever, kwargs={"poll_interval": 0.1}, daemon=True)
@@ -591,13 +609,13 @@ try:
                   True)
 
             code, bdata = http_json(ro_url, "/api/boards")
-            check("readonly GET /api/boards 200", code, 200)
-            check("readonly /api/boards flags readonly=True", bdata.get("readonly"), True)
+            check("readonly loopback GET /api/boards 200", code, 200)
+            check("readonly loopback /api/boards flags readonly=True", bdata.get("readonly"), True)
 
             qa_ro = urllib.parse.urlencode({"root": ba.root})
             code, rsnap = http_json(ro_url, f"/api/board?{qa_ro}")
-            check("readonly GET /api/board 200", code, 200)
-            check("readonly /api/board meta.readonly=True", rsnap["meta"]["readonly"], True)
+            check("readonly loopback GET /api/board 200", code, 200)
+            check("readonly loopback /api/board meta.readonly=True", rsnap["meta"]["readonly"], True)
 
             head_ro = ba.head()
             for ep, payload in (
@@ -613,6 +631,49 @@ try:
             srv_ro.shutdown()
             srv_ro.server_close()
             t_ro.join(timeout=3.0)
+
+        # Non-loopback + readonly + token: reads require token, mutations still 403
+        RO_LAN_TOKEN = "shoal-ro-lan-token-42"
+        srv_ro_lan = dashboard.create_server(
+            host="0.0.0.0", port=0, extra_roots=[ba.root], readonly=True, auth_token=RO_LAN_TOKEN
+        )
+        ro_lan_url = f"http://127.0.0.1:{srv_ro_lan.server_address[1]}"
+        t_ro_lan = threading.Thread(target=srv_ro_lan.serve_forever, kwargs={"poll_interval": 0.1}, daemon=True)
+        t_ro_lan.start()
+        try:
+            code, _ = http_json(ro_lan_url, "/api/boards")
+            check("readonly 0.0.0.0+token GET /api/boards without token -> 401", code, 401)
+            qa_ro_lan = urllib.parse.urlencode({"root": ba.root})
+            code, _, _ = http_req(ro_lan_url, f"/api/events?{qa_ro_lan}")
+            check("readonly 0.0.0.0+token GET /api/events without token -> 401", code, 401)
+
+            code, bdata_lan = http_json(
+                ro_lan_url, "/api/boards", headers={"Authorization": f"Bearer {RO_LAN_TOKEN}"}
+            )
+            check("readonly 0.0.0.0+token GET /api/boards with token -> 200", code, 200)
+            check("readonly 0.0.0.0+token flags readonly & auth_required",
+                  (bdata_lan.get("readonly"), bdata_lan.get("auth_required")), (True, True))
+
+            req_sse_lan = urllib.request.Request(
+                f"{ro_lan_url}/api/events?{qa_ro_lan}",
+                headers={"X-Shoal-Token": RO_LAN_TOKEN},
+                method="GET",
+            )
+            with urllib.request.urlopen(req_sse_lan, timeout=5.0) as resp:
+                check("readonly 0.0.0.0+token GET /api/events with token -> 200", int(resp.status), 200)
+                check("readonly 0.0.0.0+token /api/events Content-Type",
+                      "text/event-stream" in resp.headers.get("Content-Type", ""), True)
+
+            code, err = http_json(
+                ro_lan_url, "/api/post", method="POST",
+                body={"root": ba.root, "text": "still readonly"},
+                headers={"X-Shoal-Token": RO_LAN_TOKEN},
+            )
+            check("readonly 0.0.0.0+token POST /api/post -> 403", code, 403)
+        finally:
+            srv_ro_lan.shutdown()
+            srv_ro_lan.server_close()
+            t_ro_lan.join(timeout=3.0)
 
         # =====================================================================
         # 11. --auth-token & SHOAL_DASHBOARD_TOKEN enforcement
@@ -696,6 +757,16 @@ try:
             code, _ = http_json(nt_url, f"/api/board?{qb_nt}", headers={"X-Shoal-Token": TOKEN})
             check("non-loopback+token GET /api/board X-Shoal-Token -> 200", code, 200)
 
+            req_nt_sse = urllib.request.Request(
+                f"{nt_url}/api/events?{qb_nt}",
+                headers={"Authorization": f"Bearer {TOKEN}"},
+                method="GET",
+            )
+            with urllib.request.urlopen(req_nt_sse, timeout=5.0) as resp:
+                check("non-loopback+token GET /api/events Bearer -> 200", int(resp.status), 200)
+                check("non-loopback+token GET /api/events Content-Type",
+                      "text/event-stream" in resp.headers.get("Content-Type", ""), True)
+
             code, _ = http_json(nt_url, "/api/post", method="POST", body={"root": bb.root, "text": "no auth"})
             check("non-loopback+token POST /api/post without token -> 401", code, 401)
 
@@ -726,6 +797,88 @@ try:
                   (True, True, "rea"))
         finally:
             dashboard.stop_server()
+
+        # =====================================================================
+        # 12. SSE concurrency cap (503) & max connection lifetime
+        # =====================================================================
+        print("SSE limits — concurrency cap (503), slot release on disconnect, max lifetime")
+        orig_sse_max = dashboard.SSE_MAX_CLIENTS
+        orig_sse_life = dashboard.SSE_MAX_LIFETIME_SECONDS
+        orig_sse_poll = dashboard.SSE_POLL_SECONDS
+        os.environ.pop("SHOAL_DASHBOARD_TOKEN", None)
+        srv_sse = dashboard.create_server(host="127.0.0.1", port=0, extra_roots=[bb.root])
+        sse_url = f"http://127.0.0.1:{srv_sse.server_address[1]}"
+        t_srv_sse = threading.Thread(target=srv_sse.serve_forever, kwargs={"poll_interval": 0.1}, daemon=True)
+        t_srv_sse.start()
+        try:
+            dashboard.SSE_MAX_CLIENTS = 2
+            dashboard.SSE_POLL_SECONDS = 0.05
+            qb_sse = urllib.parse.urlencode({"root": bb.root})
+
+            # Open 2 concurrent SSE streams and wait until each receives its initial event
+            resp1 = urllib.request.urlopen(f"{sse_url}/api/events?{qb_sse}", timeout=5.0)
+            resp2 = urllib.request.urlopen(f"{sse_url}/api/events?{qb_sse}", timeout=5.0)
+            try:
+                line1 = resp1.readline().decode("utf-8", errors="replace")
+                line2 = resp2.readline().decode("utf-8", errors="replace")
+                check("SSE client 1 connected & streaming", line1.startswith("event: update"), True)
+                check("SSE client 2 connected & streaming", line2.startswith("event: update"), True)
+
+                # 3rd client must be rejected with HTTP 503 JSON
+                code3, err3 = http_json(sse_url, f"/api/events?{qb_sse}")
+                check("SSE 3rd concurrent client -> 503", code3, 503)
+                check("SSE 503 error mentions max clients", "SSE" in err3.get("error", ""), True)
+
+                # Close client 1 and verify slot is released so a new client succeeds
+                resp1.close()
+                reopened = False
+                deadline = time.monotonic() + 3.0
+                while time.monotonic() < deadline:
+                    try:
+                        with urllib.request.urlopen(f"{sse_url}/api/events?{qb_sse}", timeout=2.0) as resp3:
+                            if int(resp3.status) == 200 and resp3.readline().startswith(b"event: update"):
+                                reopened = True
+                                break
+                    except urllib.error.HTTPError as exc:
+                        if int(exc.code) != 503:
+                            raise
+                        time.sleep(0.05)
+                check("SSE slot released after disconnect -> new client 200", reopened, True)
+            finally:
+                try:
+                    resp1.close()
+                except Exception:
+                    pass
+                try:
+                    resp2.close()
+                except Exception:
+                    pass
+
+            # Wait briefly for all SSE slots to drain to 0
+            drain_deadline = time.monotonic() + 3.0
+            while srv_sse._sse_clients > 0 and time.monotonic() < drain_deadline:
+                time.sleep(0.05)
+            check("SSE slots drained to 0 after disconnects", srv_sse._sse_clients, 0)
+
+            # Verify max connection lifetime closes SSE cleanly and releases slot
+            dashboard.SSE_MAX_LIFETIME_SECONDS = 0.2
+            t0 = time.monotonic()
+            with urllib.request.urlopen(f"{sse_url}/api/events?{qb_sse}", timeout=3.0) as resp_life:
+                body_life = resp_life.read().decode("utf-8", errors="replace")
+            elapsed = time.monotonic() - t0
+            check("SSE max lifetime streamed initial event", "event: update" in body_life, True)
+            check("SSE max lifetime closed promptly (< 2s)", elapsed < 2.0, True)
+            drain_deadline = time.monotonic() + 2.0
+            while srv_sse._sse_clients > 0 and time.monotonic() < drain_deadline:
+                time.sleep(0.05)
+            check("SSE max lifetime released slot", srv_sse._sse_clients, 0)
+        finally:
+            dashboard.SSE_MAX_CLIENTS = orig_sse_max
+            dashboard.SSE_MAX_LIFETIME_SECONDS = orig_sse_life
+            dashboard.SSE_POLL_SECONDS = orig_sse_poll
+            srv_sse.shutdown()
+            srv_sse.server_close()
+            t_srv_sse.join(timeout=3.0)
     finally:
         if old_hermes_home is None:
             os.environ.pop("HERMES_HOME", None)

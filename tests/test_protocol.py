@@ -6,8 +6,11 @@ Ported cases from agy's board/mentions.go semantics and channels.mjs
 """
 import os
 import shutil
+import signal
 import sys
 import tempfile
+import threading
+import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from swarm import (  # noqa: E402
@@ -359,6 +362,79 @@ try:
           'ARGV=["--tag=t4"]' in (r_w4.get("stdout") or ""), True)
     check("post-reset turn without session_id does not resurrect old id from turn.log",
           b_res.load()["members"]["warm"].get("last_session_id"), "")
+
+    print("\nprocess backend — KeyboardInterrupt cleans up worker process group")
+    b_int = Board(os.path.join(tmp, "interrupt-cleanup"))
+    b_int.init("interrupt cleanup test")
+    b_int.add("sleeper", "sleep until interrupted")
+    b_int.post("coordinator", "@sleeper start sleeping")
+    pidfile = os.path.join(tmp, "sleeper.pid")
+    sleep_script = os.path.join(tmp, "sleep_worker.sh")
+    with open(sleep_script, "w", encoding="utf-8") as f:
+        f.write(
+            f"#!/usr/bin/env bash\n"
+            f"printf '%s\\n' \"$$\" > {pidfile}.tmp\n"
+            f"mv {pidfile}.tmp {pidfile}\n"
+            f"exec sleep 30\n"
+        )
+    os.chmod(sleep_script, 0o755)
+
+    captured_pid = []
+
+    def _trigger_interrupt():
+        deadline = time.monotonic() + 5.0
+        while time.monotonic() < deadline:
+            if os.path.exists(pidfile):
+                try:
+                    raw = open(pidfile, encoding="utf-8").read().strip()
+                    if raw:
+                        captured_pid.append(int(raw))
+                        break
+                except (OSError, ValueError):
+                    pass
+            time.sleep(0.02)
+        os.kill(os.getpid(), signal.SIGALRM)
+
+    def _raise_kbi(signum, frame):
+        raise KeyboardInterrupt("simulated interrupt")
+
+    old_alrm = signal.getsignal(signal.SIGALRM)
+    signal.signal(signal.SIGALRM, _raise_kbi)
+    interrupter = threading.Thread(target=_trigger_interrupt, daemon=True)
+    interrupter.start()
+    caught_kbi = False
+    try:
+        run_worker(b_int, "sleeper", f"bash {sleep_script}", backend="process")
+    except KeyboardInterrupt:
+        caught_kbi = True
+    finally:
+        signal.signal(signal.SIGALRM, old_alrm)
+        interrupter.join(timeout=2.0)
+
+    check("KeyboardInterrupt propagates from run_worker", caught_kbi, True)
+    check("sleeping worker PID captured", len(captured_pid), 1)
+    if captured_pid:
+        worker_pid = captured_pid[0]
+        try:
+            pid_gone = False
+            try:
+                os.kill(worker_pid, 0)
+            except ProcessLookupError:
+                pid_gone = True
+            pg_gone = False
+            try:
+                os.killpg(worker_pid, 0)
+            except ProcessLookupError:
+                pg_gone = True
+            check("worker PID is gone on KeyboardInterrupt", pid_gone, True)
+            check("worker process group is gone on KeyboardInterrupt", pg_gone, True)
+        finally:
+            try:
+                os.killpg(worker_pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+    check("interrupted member is parked in waiting state",
+          b_int.load()["members"]["sleeper"].get("state"), "waiting")
 finally:
     shutil.rmtree(tmp, ignore_errors=True)
 

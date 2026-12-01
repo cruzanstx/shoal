@@ -98,8 +98,13 @@ hermes swarm ui --foreground                # run attached in the current termin
 
 In chat or from an agent:
 
-- Slash command: `/swarm ui [start|stop|status] [--port N] [--host H] [--root R]`
-- Tool: `swarm_ui` (`action`: `start|stop|status`, optional `port`, `host`, and `root` to pin an extra board)
+- Slash command: `/swarm ui [start|stop|status] [--port N] [--host H] [--root R] [--profile P] [--readonly] [--auth-token T]`
+- Tool: `swarm_ui` (`action`: `start|stop|status`, optional `port`, `host`, `root`, `profile`, `readonly`, `auth_token`)
+
+Security & SSE limits:
+
+- Any non-loopback `--host` bind requires `--auth-token` (or `SHOAL_DASHBOARD_TOKEN`), even when `--readonly` is set (`--readonly` only disables `POST /api/*` mutations). On non-loopback servers, every `/api/*` route—including `/api/events` SSE—requires `Authorization: Bearer <token>` or `X-Shoal-Token: <token>`. Loopback binds keep local reads open and enforce loopback `Origin`/`Referer`/`Host` checks on mutations.
+- `/api/events` caps concurrent SSE clients at 16 (`SSE_MAX_CLIENTS`, returning HTTP `503` JSON when full) and limits each SSE stream to 3600 seconds (`SSE_MAX_LIFETIME_SECONDS`), releasing its slot on disconnect or expiry.
 
 ## Tools
 
@@ -128,7 +133,8 @@ In chat or from an agent:
 | `teamwork_status` | show Teamwork milestones, active orchestrator, and adversarial gate verdicts |
 | `teamwork_milestone` | `start` a milestone, group-`spawn` its workers + gates, or `complete` it after gates pass |
 | `teamwork_gate` | `record` a SHA-locked adversarial gate verdict or `evaluate` milestone gates |
-| `boost_run` | drive the `/boost` iterative DeepCoder → Breaker pipeline (`start\|submit\|break\|status`) |
+| `teamwork_run` | run a bounded autonomous Teamwork tick loop (`cmd`, `max_iterations`, `max_per_tick`, `timeout_seconds`, `backend`, `dry_run`) |
+| `boost_run` | drive the `/boost` iterative DeepCoder → Breaker pipeline (`start\|submit\|break\|status\|run`) |
 | `scope_interview` | run the Phase 1 `/grill-me` scoping interview (`start\|answer\|compile\|lock`) |
 
 ## The tmux backend

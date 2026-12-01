@@ -7,10 +7,10 @@ What it adds:
              swarm_boards, swarm_init, swarm_use, swarm_kill, swarm_land,
              swarm_channel, swarm_model, swarm_title, swarm_join, swarm_ui,
              teamwork_init, teamwork_status, teamwork_milestone, teamwork_gate,
-             boost_run, scope_interview
+             teamwork_run, boost_run, scope_interview
   slash      /swarm <status|read|post|tick|attach|capture|boards|use|init|title|add|join|watch|ui>
-             /teamwork <status|init|start|gate|complete|scope>
-             /boost <start|submit|break|status>
+             /teamwork <status|init|start|gate|complete|scope|run>
+             /boost <start|submit|break|status|run>
   cli        hermes swarm|teamwork|boost ...  (same subcommands, argparse)
 
 The protocol is unchanged from the reverse-engineered clone: an append-only

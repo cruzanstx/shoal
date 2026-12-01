@@ -349,6 +349,44 @@ def main() -> int:
                       real_res["stop_reason"], "idle")
                 check("real engine run_loop executed at least one worker turn",
                       any(t.get("started", 0) > 0 for t in real_res["ticks"]), True)
+
+                # Wall-clock timeout_seconds caps an in-flight hanging worker
+                print("teamwork — wall-clock timeout_seconds kills hanging worker")
+                tw_hang_dir = tempfile.mkdtemp(prefix="shoal-tw-hang-")
+                try:
+                    import time as _t
+                    hb = BoardCls(tw_hang_dir)
+                    htw = teamwork.TeamworkBoard(hb)
+                    htw.init_teamwork(
+                        goal="Wall-clock timeout test",
+                        spec="# Timeout Spec",
+                        milestones=[{"id": "m1", "title": "Hang", "acceptance": "Timeout"}],
+                    )
+                    htw.start_milestone("m1")
+                    t0 = _t.monotonic()
+                    hang_res = htw.run_loop(
+                        'bash -c "sleep 30; echo done"',
+                        max_iterations=5,
+                        max_per_tick=1,
+                        timeout_seconds=1.0,
+                    )
+                    elapsed = _t.monotonic() - t0
+                    check("teamwork hanging worker stops with timeout",
+                          hang_res["stop_reason"], "timeout")
+                    check("teamwork hanging worker returns in < 5s wall clock",
+                          elapsed < 5.0, True)
+                    first_results = hang_res["ticks"][0]["results"] if hang_res["ticks"] else []
+                    check("teamwork hanging worker timed out with rc=124",
+                          bool(first_results) and first_results[0].get("rc") == 124, True)
+                    m_state = hb.load()["members"]["orch-m1"]
+                    check("teamwork timed-out member parked in waiting state",
+                          m_state.get("state"), "waiting")
+                    check("teamwork timed-out member cleared turn_nonce",
+                          m_state.get("turn_nonce") or "", "")
+                    check("teamwork timed-out member kept brief undelivered for recovery",
+                          bool(m_state.get("brief_delivered")), False)
+                finally:
+                    shutil.rmtree(tw_hang_dir, ignore_errors=True)
         finally:
             shutil.rmtree(tw_bound_dir, ignore_errors=True)
     finally:

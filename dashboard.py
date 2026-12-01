@@ -25,7 +25,9 @@ import hmac
 import ipaddress
 import json
 import os
+import select
 import signal
+import socket
 import subprocess
 import sys
 import threading
@@ -68,6 +70,8 @@ MAX_POST_BYTES = 1024 * 1024
 MAX_BRIEF_BYTES = 128 * 1024
 SSE_POLL_SECONDS = 0.5
 SSE_KEEPALIVE_SECONDS = 15.0
+SSE_MAX_CLIENTS = 16
+SSE_MAX_LIFETIME_SECONDS = 3600.0
 LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
 AUTH_TOKEN_ENV = "SHOAL_DASHBOARD_TOKEN"
 HERMES_PROFILE_ENV = "HERMES_PROFILE"
@@ -116,14 +120,14 @@ def validate_bind_security(
     readonly: bool = False,
     auth_token: str = "",
 ) -> None:
-    """Refuse non-loopback binds unless --readonly or --auth-token is enabled."""
+    """Refuse non-loopback binds unless --auth-token (or SHOAL_DASHBOARD_TOKEN) is set."""
     if _is_loopback_host(host):
         return
-    if readonly or (auth_token or "").strip():
+    if (auth_token or "").strip():
         return
     raise ValueError(
-        f"refusing to bind non-loopback host {host!r} without --readonly or "
-        f"--auth-token (or {AUTH_TOKEN_ENV} env var)"
+        f"refusing to bind non-loopback host {host!r} without --auth-token "
+        f"(or {AUTH_TOKEN_ENV} env var); an auth token is required even with --readonly"
     )
 
 
@@ -866,7 +870,21 @@ class DashboardServer(ThreadingHTTPServer):
             auth_token=self.auth_token,
         )
         self.stop_event = threading.Event()
+        self._sse_lock = threading.Lock()
+        self._sse_clients = 0
         super().__init__(server_address, DashboardHandler)
+
+    def acquire_sse_slot(self) -> bool:
+        with self._sse_lock:
+            if self._sse_clients >= SSE_MAX_CLIENTS:
+                return False
+            self._sse_clients += 1
+            return True
+
+    def release_sse_slot(self) -> None:
+        with self._sse_lock:
+            if self._sse_clients > 0:
+                self._sse_clients -= 1
 
     def shutdown(self) -> None:
         self.stop_event.set()
@@ -906,9 +924,26 @@ class DashboardHandler(BaseHTTPRequestHandler):
         self.wfile.write(content)
 
     def _require_auth_if_needed(self, *, is_mutation: bool) -> bool:
+        if not self.server.is_loopback:
+            if not self.server.auth_token:
+                self._send_json(
+                    HTTPStatus.UNAUTHORIZED,
+                    {"error": "authentication required on non-loopback server"},
+                    extra_headers={"WWW-Authenticate": 'Bearer realm="shoal-dashboard"'},
+                )
+                return False
+            ok, err_msg = _check_auth_token(self.headers, self.server.auth_token)
+            if not ok:
+                self._send_json(
+                    HTTPStatus.UNAUTHORIZED,
+                    {"error": err_msg},
+                    extra_headers={"WWW-Authenticate": 'Bearer realm="shoal-dashboard"'},
+                )
+                return False
+            return True
         if not self.server.auth_token:
             return True
-        if is_mutation or not self.server.is_loopback:
+        if is_mutation:
             ok, err_msg = _check_auth_token(self.headers, self.server.auth_token)
             if not ok:
                 self._send_json(
@@ -1010,26 +1045,58 @@ class DashboardHandler(BaseHTTPRequestHandler):
 
         self._send_json(HTTPStatus.NOT_FOUND, {"error": f"unknown route: {path}"})
 
-    def _serve_sse(self, root: str) -> None:
-        self.send_response(HTTPStatus.OK)
-        self.send_header("Content-Type", "text/event-stream; charset=utf-8")
-        self.send_header("Cache-Control", "no-cache")
-        self.send_header("Connection", "keep-alive")
-        self.send_header("X-Accel-Buffering", "no")
-        self.end_headers()
+    def _peer_closed(self) -> bool:
+        conn = getattr(self, "connection", None)
+        if conn is None:
+            return False
+        try:
+            readable, _, _ = select.select([conn], [], [], 0)
+            if not readable:
+                return False
+            return conn.recv(1, socket.MSG_PEEK) == b""
+        except BlockingIOError:
+            return False
+        except (OSError, ValueError):
+            return True
 
-        def _emit_update(fp: str) -> None:
-            data = json.dumps({"fingerprint": fp, "ts": int(time.time())})
-            msg = f"event: update\ndata: {data}\n\n".encode("utf-8")
-            self.wfile.write(msg)
-            self.wfile.flush()
+    def _serve_sse(self, root: str) -> None:
+        if not self.server.acquire_sse_slot():
+            self._send_json(
+                HTTPStatus.SERVICE_UNAVAILABLE,
+                {"error": f"too many concurrent SSE clients (max {SSE_MAX_CLIENTS})"},
+                extra_headers={"Retry-After": "5"},
+            )
+            return
 
         try:
+            self.send_response(HTTPStatus.OK)
+            self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+            self.send_header("Cache-Control", "no-cache")
+            self.send_header("Connection", "keep-alive")
+            self.send_header("X-Accel-Buffering", "no")
+            self.end_headers()
+
+            def _emit_update(fp: str) -> None:
+                data = json.dumps({"fingerprint": fp, "ts": int(time.time())})
+                msg = f"event: update\ndata: {data}\n\n".encode("utf-8")
+                self.wfile.write(msg)
+                self.wfile.flush()
+
+            started_at = time.monotonic()
             last_fp = compute_board_fingerprint(root)
             _emit_update(last_fp)
             last_send = time.monotonic()
 
-            while not self.server.stop_event.wait(SSE_POLL_SECONDS):
+            while True:
+                remaining = SSE_MAX_LIFETIME_SECONDS - (time.monotonic() - started_at)
+                if remaining <= 0:
+                    break
+                if self.server.stop_event.wait(min(SSE_POLL_SECONDS, remaining)):
+                    break
+                if time.monotonic() - started_at >= SSE_MAX_LIFETIME_SECONDS:
+                    break
+                if self._peer_closed():
+                    break
                 cur_fp = compute_board_fingerprint(root)
                 now = time.monotonic()
                 if cur_fp != last_fp:
@@ -1042,6 +1109,9 @@ class DashboardHandler(BaseHTTPRequestHandler):
                     last_send = now
         except (BrokenPipeError, ConnectionResetError, OSError):
             return
+        finally:
+            self.close_connection = True
+            self.server.release_sse_slot()
 
     def do_POST(self) -> None:
         parsed = urllib.parse.urlparse(self.path)
@@ -1442,7 +1512,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--auth-token",
         default=None,
-        help=f"Require Bearer / X-Shoal-Token auth (or {AUTH_TOKEN_ENV} env var)",
+        help=f"Require Bearer / X-Shoal-Token auth (or {AUTH_TOKEN_ENV} env var; required for non-loopback binds)",
     )
     parser.add_argument("--serve", action="store_true", help="Run HTTP server in the foreground")
     parser.add_argument("--stop", action="store_true", help="Stop background dashboard server")

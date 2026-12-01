@@ -468,6 +468,29 @@ TEAMWORK_GATE = {
     },
 }
 
+TEAMWORK_RUN = {
+    "name": "teamwork_run",
+    "description": (
+        "Run a bounded autonomous Teamwork tick loop until terminal state, "
+        "max_iterations, timeout_seconds, or idle."
+    ),
+    "parameters": {
+        "type": "object",
+        "properties": {
+            "cmd": {"type": "string", "description": "Worker command template with {name} {prompt} {root}"},
+            "max_iterations": {"type": "integer", "description": "Loop iteration cap (default 20)"},
+            "max_per_tick": {"type": "integer", "description": "Workers per tick (default 3)"},
+            "poll_interval": {"type": "number", "description": "Seconds between ticks (default 0.0)"},
+            "timeout_seconds": {"type": "number", "description": "Wall-clock timeout in seconds (default 0.0)"},
+            "backend": {"type": "string", "enum": ["process", "tmux"]},
+            "stop_on_idle": {"type": "boolean", "description": "Stop when no workers are ready (default true)"},
+            "dry_run": {"type": "boolean", "description": "Preview what would start without running workers"},
+            "root": {"type": "string"},
+        },
+        "required": ["cmd"],
+    },
+}
+
 BOOST_RUN = {
     "name": "boost_run",
     "description": "Run /boost iterative DeepCoder -> Breaker pipeline (start, submit, break, status, run).",
@@ -574,8 +597,8 @@ SWARM_UI = {
             "host": {"type": "string", "description": "Host interface to bind (default: 127.0.0.1)"},
             "root": {"type": "string", "description": "Optional extra board root path to pin in the dashboard"},
             "profile": {"type": "string", "description": "Optional named Hermes profile for default model lookup"},
-            "readonly": {"type": "boolean", "description": "Disable all POST /api/* mutations (required for unauthenticated non-loopback binds)"},
-            "auth_token": {"type": "string", "description": "Require Bearer / X-Shoal-Token auth on mutations and non-loopback API routes"},
+            "readonly": {"type": "boolean", "description": "Disable all POST /api/* mutations"},
+            "auth_token": {"type": "string", "description": "Require Bearer / X-Shoal-Token auth on mutations and all non-loopback /api/* routes (required for non-loopback binds)"},
         },
     },
 }
@@ -1278,6 +1301,7 @@ TOOLS = [
     (TEAMWORK_STATUS, handle_teamwork_status),
     (TEAMWORK_MILESTONE, handle_teamwork_milestone),
     (TEAMWORK_GATE, handle_teamwork_gate),
+    (TEAMWORK_RUN, handle_teamwork_run),
     (BOOST_RUN, handle_boost_run),
     (SCOPE_INTERVIEW, handle_scope_interview),
 ]

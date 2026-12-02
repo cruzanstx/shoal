@@ -125,12 +125,14 @@ try:
     br.submit_attempt("race-fix", "222bbbb", "Added stop_event")
     br.record_break_result("race-fix", "unbroken", "222bbbb", report="All stress probes passed")
 
-    # Extra members: forked member, working member, paused member, logged member
+    # Extra members: forked member, working member, paused member, warm-session member, logged member
     ba.add("forked-dev", "Continue from sentinel", parent="sentinel", fork="sentinel")
-    ba.add("worker-busy", "Currently running turn", parent="orch-m2", model="gpt-5", runner="openai")
-    ba.add("worker-paused", "Paused after failures", parent="orch-m2", model="claude-sonnet", runner="anthropic")
-    ba.patch_member("worker-busy", state="working", turn_nonce="nonce-123")
-    ba.patch_member("worker-paused", state="paused", fail_streak=3, last_fail_kind="quota")
+    ba.add("worker-busy", "Currently running turn", parent="orch-m2", model="gpt-5", runner="openai", resume=True)
+    ba.add("worker-paused", "Paused after failures", parent="orch-m2", model="claude-sonnet", runner="anthropic", resume=True)
+    ba.add("worker-warm", "Warm session worker", parent="orch-m2", resume=True)
+    ba.patch_member("worker-busy", state="working", turn_nonce="nonce-123", last_session_id="sess-busy-001")
+    ba.patch_member("worker-paused", state="paused", fail_streak=3, last_fail_kind="quota", last_session_id="sess-paused-002")
+    ba.patch_member("worker-warm", last_session_id="sess-warm-003")
 
     # Write turn.log for worker-busy
     busy_log = os.path.join(ba.member_dir("worker-busy"), "turn.log")
@@ -206,6 +208,15 @@ try:
         check("worker-paused has_turn_log False", members_map["worker-paused"]["has_turn_log"], False)
         check("forked-dev has fork_context", len(members_map["forked-dev"]["fork_context"]) > 0, True)
         check("forked-dev forked_from == sentinel", members_map["forked-dev"]["forked_from"], "sentinel")
+        check("forked-dev resume=False & last_session_id=''",
+              (members_map["forked-dev"]["resume"], members_map["forked-dev"]["last_session_id"]),
+              (False, ""))
+        check("worker-warm resume=True & last_session_id populated",
+              (members_map["worker-warm"]["resume"], members_map["worker-warm"]["last_session_id"]),
+              (True, "sess-warm-003"))
+        check("worker-busy resume=True & last_session_id populated",
+              (members_map["worker-busy"]["resume"], members_map["worker-busy"]["last_session_id"]),
+              (True, "sess-busy-001"))
         check("member has session & attach strings",
               isinstance(members_map["sentinel"]["session"], str)
               and isinstance(members_map["sentinel"]["attach"], str), True)
@@ -406,26 +417,57 @@ try:
 
         code, rec_p = http_json(
             base_url, "/api/reconcile", method="POST",
-            body={"root": ba.root, "name": "worker-paused"},
+            body={"root": ba.root, "name": "worker-paused", "reset_session": True},
         )
         check("POST /api/reconcile paused -> 200", code, 200)
         check("POST /api/reconcile paused reconciled", (rec_p["reconciled"], rec_p["was"]), (True, "paused"))
-        check("worker-paused now waiting", ba.load()["members"]["worker-paused"]["state"], "waiting")
+        check("POST /api/reconcile paused reset_session",
+              (rec_p.get("session_reset"), rec_p.get("previous_session_id")),
+              (True, "sess-paused-002"))
+        check("worker-paused now waiting & session cleared",
+              (ba.load()["members"]["worker-paused"]["state"], ba.load()["members"]["worker-paused"]["last_session_id"]),
+              ("waiting", ""))
 
         code, rec_w = http_json(
             base_url, "/api/reconcile", method="POST",
-            body={"root": ba.root, "name": "worker-busy", "advance": True, "force": True},
+            body={"root": ba.root, "name": "worker-busy", "advance": True, "force": True, "reset_session": True},
         )
         check("POST /api/reconcile working -> 200", code, 200)
         check("POST /api/reconcile working reconciled & advanced",
               (rec_w["reconciled"], rec_w["advanced_to"]), (True, ba.head()))
-        check("worker-busy now waiting", ba.load()["members"]["worker-busy"]["state"], "waiting")
+        check("POST /api/reconcile working reset_session",
+              (rec_w.get("session_reset"), rec_w.get("previous_session_id")),
+              (True, "sess-busy-001"))
+        check("worker-busy now waiting & session cleared",
+              (ba.load()["members"]["worker-busy"]["state"], ba.load()["members"]["worker-busy"]["last_session_id"]),
+              ("waiting", ""))
 
         code, rec_idle = http_json(
             base_url, "/api/reconcile", method="POST",
             body={"root": ba.root, "name": "worker-busy"},
         )
         check("POST /api/reconcile waiting -> reconciled=False", (code, rec_idle["reconciled"]), (200, False))
+
+        # POST /api/reconcile with reset_session=True on a parked (waiting) warm-session member
+        code, rec_warm_csrf = http_json(
+            base_url, "/api/reconcile", method="POST",
+            body={"root": ba.root, "name": "worker-warm", "reset_session": True},
+            headers={"Origin": "https://evil.example"},
+        )
+        check("POST /api/reconcile reset_session rejects evil Origin -> 403", code, 403)
+        check("CSRF rejected reset_session preserved last_session_id",
+              ba.load()["members"]["worker-warm"]["last_session_id"], "sess-warm-003")
+
+        code, rec_warm = http_json(
+            base_url, "/api/reconcile", method="POST",
+            body={"root": ba.root, "name": "worker-warm", "reset_session": True},
+        )
+        check("POST /api/reconcile waiting+reset_session -> 200", code, 200)
+        check("POST /api/reconcile waiting+reset_session payload",
+              (rec_warm["reconciled"], rec_warm["session_reset"], rec_warm["previous_session_id"]),
+              (False, True, "sess-warm-003"))
+        check("worker-warm last_session_id cleared",
+              ba.load()["members"]["worker-warm"]["last_session_id"], "")
 
         code, _ = http_json(
             base_url, "/api/reconcile", method="POST",
@@ -607,6 +649,9 @@ try:
             check("dashboard_ui.html has readonly & profile indicators",
                   all(tok in html_str for tok in ("readonlyPill", "profilePill", "postReadonlyBar", "inspectorReadonlyNotice")),
                   True)
+            check("dashboard_ui.html has warm-session inspector & reset controls",
+                  all(tok in html_str for tok in ("Warm Session", "inspWarmSession", "sessionRow", "resetSessionBtn", "Reset Session", "reset_session")),
+                  True)
 
             code, bdata = http_json(ro_url, "/api/boards")
             check("readonly loopback GET /api/boards 200", code, 200)
@@ -617,16 +662,20 @@ try:
             check("readonly loopback GET /api/board 200", code, 200)
             check("readonly loopback /api/board meta.readonly=True", rsnap["meta"]["readonly"], True)
 
+            ba.patch_member("worker-warm", last_session_id="sess-ro-keep")
             head_ro = ba.head()
             for ep, payload in (
                 ("/api/post", {"root": ba.root, "text": "blocked post"}),
                 ("/api/model", {"root": ba.root, "name": "forked-dev", "model": "evil-model"}),
                 ("/api/reconcile", {"root": ba.root, "name": "forked-dev"}),
+                ("/api/reconcile", {"root": ba.root, "name": "worker-warm", "reset_session": True}),
             ):
                 code, err = http_json(ro_url, ep, method="POST", body=payload)
                 check(f"readonly POST {ep} -> 403", code, 403)
                 check(f"readonly POST {ep} error mentions read-only", "read-only" in err.get("error", ""), True)
             check("readonly POSTs did not mutate board", ba.head(), head_ro)
+            check("readonly POST /api/reconcile reset_session preserved last_session_id",
+                  ba.load()["members"]["worker-warm"]["last_session_id"], "sess-ro-keep")
         finally:
             srv_ro.shutdown()
             srv_ro.server_close()
@@ -727,6 +776,26 @@ try:
                 headers={"X-Shoal-Token": TOKEN},
             )
             check("loopback+token POST valid X-Shoal-Token -> 200", code, 200)
+
+            # POST /api/reconcile reset_session enforces auth token
+            bb.patch_member("solo", resume=True, last_session_id="sess-solo-auth")
+            code, _ = http_json(
+                lt_url, "/api/reconcile", method="POST",
+                body={"root": bb.root, "name": "solo", "reset_session": True},
+            )
+            check("loopback+token POST /api/reconcile reset_session without token -> 401", code, 401)
+            check("unauthorized reset_session preserved last_session_id",
+                  bb.load()["members"]["solo"]["last_session_id"], "sess-solo-auth")
+            code, auth_res = http_json(
+                lt_url, "/api/reconcile", method="POST",
+                body={"root": bb.root, "name": "solo", "reset_session": True},
+                headers={"Authorization": f"Bearer {TOKEN}"},
+            )
+            check("loopback+token POST /api/reconcile reset_session with token -> 200",
+                  (code, auth_res.get("session_reset"), auth_res.get("previous_session_id")),
+                  (200, True, "sess-solo-auth"))
+            check("authorized reset_session cleared last_session_id",
+                  bb.load()["members"]["solo"]["last_session_id"], "")
         finally:
             srv_lt.shutdown()
             srv_lt.server_close()

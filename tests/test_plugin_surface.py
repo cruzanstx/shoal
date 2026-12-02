@@ -484,6 +484,88 @@ try:
     check("cli add --fork succeeds", (rc, cli_add["added"]), (0, "w1-cf"))
     check("cli add --fork records forked_from", b.load()["members"]["w1-cf"].get("forked_from"), "w1")
 
+    print("plugin surface — resume & reset_session across tool, /swarm, and CLI")
+    # Schema checks
+    check("SWARM_ADD schema has resume boolean default False",
+          (tools.SWARM_ADD["parameters"]["properties"].get("resume", {}).get("type"),
+           tools.SWARM_ADD["parameters"]["properties"].get("resume", {}).get("default")),
+          ("boolean", False))
+    check("SWARM_RECONCILE schema has reset_session boolean default False",
+          (tools.SWARM_RECONCILE["parameters"]["properties"].get("reset_session", {}).get("type"),
+           tools.SWARM_RECONCILE["parameters"]["properties"].get("reset_session", {}).get("default")),
+          ("boolean", False))
+
+    # Tool: swarm_add resume default False vs resume=True
+    tools.handle_add({"root": tmp, "name": "cold-t", "brief": "cold tool worker"})
+    check("swarm_add defaults resume to False",
+          b.load()["members"]["cold-t"].get("resume"), False)
+    tools.handle_add({"root": tmp, "name": "warm-t", "brief": "warm tool worker", "resume": True})
+    check("swarm_add{resume: true} persists resume=True",
+          b.load()["members"]["warm-t"].get("resume"), True)
+
+    # Tool: swarm_reconcile{reset_session: true} clears last_session_id across states
+    b.patch_member("warm-t", state="working", last_session_id="sess-tool-1")
+    rec_keep = json.loads(tools.handle_reconcile({"root": tmp, "name": "warm-t"}))
+    check("swarm_reconcile without reset_session preserves last_session_id",
+          (rec_keep["reconciled"], rec_keep.get("session_reset"), b.load()["members"]["warm-t"].get("last_session_id")),
+          (True, False, "sess-tool-1"))
+
+    b.patch_member("warm-t", state="working", last_session_id="sess-tool-2")
+    rec_work = json.loads(tools.handle_reconcile({"root": tmp, "name": "warm-t", "reset_session": True}))
+    check("swarm_reconcile{reset_session: true} on working releases and clears last_session_id",
+          (rec_work["reconciled"], rec_work.get("session_reset"),
+           b.load()["members"]["warm-t"]["state"], b.load()["members"]["warm-t"].get("last_session_id")),
+          (True, True, "waiting", ""))
+
+    b.patch_member("warm-t", state="paused", last_session_id="sess-tool-3")
+    rec_paused = json.loads(tools.handle_reconcile({"root": tmp, "name": "warm-t", "reset_session": True}))
+    check("swarm_reconcile{reset_session: true} on paused releases and clears last_session_id",
+          (rec_paused["reconciled"], rec_paused.get("session_reset"),
+           b.load()["members"]["warm-t"]["state"], b.load()["members"]["warm-t"].get("last_session_id")),
+          (True, True, "waiting", ""))
+
+    b.patch_member("warm-t", state="waiting", last_session_id="sess-tool-4")
+    rec_wait = json.loads(tools.handle_reconcile({"root": tmp, "name": "warm-t", "reset_session": True}))
+    check("swarm_reconcile{reset_session: true} on waiting clears last_session_id",
+          (rec_wait["reconciled"], rec_wait.get("session_reset"),
+           b.load()["members"]["warm-t"].get("last_session_id")),
+          (False, True, ""))
+
+    # Slash: /swarm add --resume and /swarm reconcile --reset-session
+    check("/swarm help lists --resume and reconcile --reset-session",
+          ("--resume" in plugin._slash("help")) and ("--reset-session" in plugin._slash("help")), True)
+    sl_cold = plugin._slash(f"add {tmp} --name cold-sl --brief cold slash worker")
+    check("/swarm add without --resume persists resume=False",
+          ("added cold-sl" in sl_cold, b.load()["members"]["cold-sl"].get("resume")), (True, False))
+    sl_warm = plugin._slash(f"add {tmp} --name warm-sl --brief warm slash worker --resume")
+    check("/swarm add --resume persists resume=True",
+          ("added warm-sl" in sl_warm, b.load()["members"]["warm-sl"].get("resume")), (True, True))
+    b.patch_member("warm-sl", state="working", last_session_id="sess-slash-1")
+    sl_rec = json.loads(plugin._slash(f"reconcile {tmp} --name warm-sl --reset-session"))
+    check("/swarm reconcile --reset-session releases and clears last_session_id",
+          (sl_rec["reconciled"], sl_rec.get("session_reset"),
+           b.load()["members"]["warm-sl"]["state"], b.load()["members"]["warm-sl"].get("last_session_id")),
+          (True, True, "waiting", ""))
+    b.patch_member("warm-sl", state="waiting", last_session_id="sess-slash-2")
+    sl_rec_pos = json.loads(plugin._slash(f"reconcile {tmp} warm-sl --reset-session"))
+    check("/swarm reconcile positional name --reset-session clears last_session_id",
+          (sl_rec_pos.get("session_reset"), b.load()["members"]["warm-sl"].get("last_session_id")),
+          (True, ""))
+
+    # CLI: hermes swarm add --resume and hermes swarm reconcile --reset-session
+    rc, cli_cold = _run_cli(["--root", tmp, "add", "--name", "cold-cli", "--brief", "cold cli worker"])
+    check("cli add without --resume persists resume=False",
+          (rc, cli_cold["resume"], b.load()["members"]["cold-cli"].get("resume")), (0, False, False))
+    rc, cli_warm = _run_cli(["--root", tmp, "add", "--name", "warm-cli", "--brief", "warm cli worker", "--resume"])
+    check("cli add --resume persists resume=True",
+          (rc, cli_warm["resume"], b.load()["members"]["warm-cli"].get("resume")), (0, True, True))
+    b.patch_member("warm-cli", state="working", last_session_id="sess-cli-1")
+    rc, cli_rec = _run_cli(["--root", tmp, "reconcile", "--name", "warm-cli", "--reset-session"])
+    check("cli reconcile --reset-session releases and clears last_session_id",
+          (rc, cli_rec["reconciled"], cli_rec.get("session_reset"),
+           b.load()["members"]["warm-cli"]["state"], b.load()["members"]["warm-cli"].get("last_session_id")),
+          (0, True, True, "waiting", ""))
+
     print("plugin surface — swarm_ui, /swarm ui, and cli ui status")
     ui_st = json.loads(tools.handle_ui({"action": "status"}))
     check("swarm_ui status reports running bool", isinstance(ui_st.get("running"), bool), True)

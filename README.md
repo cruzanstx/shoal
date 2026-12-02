@@ -51,7 +51,7 @@ sticky binding that does not exist is an error, never a new empty board.
 ```bash
 hermes swarm init --title "release 4"
 hermes swarm title --title "release 4 (rc1)"
-hermes swarm add  --name api --brief "own services/api, then @coordinator [done]"
+hermes swarm add  --name api --brief "own services/api, then @coordinator [done]" --resume
 hermes swarm add  --name qa  --brief "verify services/api, then @coordinator [done]" --fork api
 hermes swarm join --name qa  --channel api --create --topic "API changes"
 hermes swarm status
@@ -61,8 +61,11 @@ hermes swarm watch                 # or open the board pane via the swarm_board_
 ```
 
 Or in a chat: `/swarm status`, `/swarm boards`, `/swarm title --title "release 4"`,
-`/swarm join --name qa --channel api --create`, `/swarm read --status`,
-`/swarm post --text "@api take ticket 4"`, `/swarm tick --max 2 --backend tmux --cmd "..."`.
+`/swarm add --name api --brief "..." --resume`, `/swarm join --name qa --channel api --create`,
+`/swarm read --status`, `/swarm post --text "@api take ticket 4"`,
+`/swarm reconcile api --reset-session`, `/swarm tick --max 2 --backend tmux --cmd "..."`.
+
+Pass `--resume` on `swarm add` (or `swarm_add{resume: true}`) to opt a worker into warm-session continuity across turns (capturing `session_id:` and resuming via `--resume <session_id>`); `/teamwork` remains cold-wake by default. Pass `--reset-session` on `swarm reconcile` (or `swarm_reconcile{reset_session: true}`) to clear a worker's persisted `last_session_id` so its next turn starts cold.
 
 ## Teamwork, `/boost`, and `/grill-me`
 
@@ -117,8 +120,8 @@ Security & SSE limits:
 | `swarm_capture` | tail of a member's last turn log |
 | `swarm_review` | snapshot the plugin into a read-only-for-live review sandbox (`snapshot\|run\|diff\|lock`) |
 | `swarm_board_pane` | open/reuse a live board pane, return the attach command |
-| `swarm_reconcile` | release a member stuck in `working` or `paused` |
-| `swarm_add` | add a worker (supports `role`, `workspace`, `model`, `runner`, `readonly`, `writable_roots`, and `fork`) |
+| `swarm_reconcile` | release a member stuck in `working` or `paused`; pass `reset_session=true` to clear persisted `last_session_id` |
+| `swarm_add` | add a worker (supports `role`, `workspace`, `model`, `runner`, `readonly`, `writable_roots`, `fork`, and opt-in `resume`) |
 | `swarm_boards` | list every board, mark the current one |
 | `swarm_init` | create/confirm this conversation's board |
 | `swarm_use` | bind this conversation to another board |
@@ -158,6 +161,7 @@ to replay it (its outcome is unknown). After checking:
 ```bash
 hermes swarm capture --name api          # what the last turn printed
 hermes swarm reconcile --name api --advance   # release it; --advance also consumes up to head
+hermes swarm reconcile --name api --reset-session  # clear persisted last_session_id so the next turn starts cold
 ```
 
 ## Tests
@@ -177,9 +181,13 @@ The board protocol is faithful; these upstream behaviours are not implemented.
 They are listed because an omission that is not written down is indistinguishable
 from a behaviour that works.
 
-- **Per-member context continuity across turns.** Every wake is cold — brief
-  (plus any initial `fork` context snapshot) and the posts that address the
-  member. A worker does not accumulate live session state across its own turns.
+- **Per-member context continuity across turns (cold by default).** Every wake
+  is cold by default — brief (plus any initial `fork` context snapshot) and the
+  posts that address the member — and `/teamwork` roles remain cold-wake by
+  default for clean milestone handoffs. Opt-in warm-session continuity is
+  available per worker via `swarm add --resume` / `swarm_add{resume: true}` and
+  can be cleared back to cold via `swarm reconcile --reset-session` /
+  `swarm_reconcile{reset_session: true}`.
 - **Monitor stall-post mode.** `role: "monitor"` is accepted (and
   `swarm_read{status: true}` provides the structured per-member status view),
   but a post-based monitor that posts stall alerts to the board is intentionally

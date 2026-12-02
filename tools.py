@@ -264,6 +264,8 @@ SWARM_RECONCILE = {
             "force": {"type": "boolean",
                       "description": "Release even though the turn still holds the member lock "
                                      "(only when you know it is wedged)"},
+            "reset_session": {"type": "boolean", "default": False,
+                              "description": "Clear persisted last_session_id so the next turn starts cold"},
             "root": {"type": "string"},
         },
         "required": ["name"],
@@ -300,6 +302,8 @@ SWARM_ADD = {
                                "description": "Additional writable paths under Landlock"},
             "fork": {"type": "string",
                      "description": "Fork initial context from an existing member name or 'coordinator'"},
+            "resume": {"type": "boolean", "default": False,
+                       "description": "Opt-in warm-session continuity across turns (default: false)"},
             "root": {"type": "string"},
         },
         "required": ["name", "brief"],
@@ -819,14 +823,22 @@ def handle_reconcile(args: dict, **kw) -> str:
     m = b.load()["members"].get(name)
     if m is None:
         return _err(f"no member {name!r}")
+    reset_session = bool(args.get("reset_session", False))
     if m.get("state") not in ("working", "paused"):
-        return json.dumps({"name": name, "state": m.get("state"), "reconciled": False,
-                           "reason": "not in a working or paused state"}, indent=2)
+        out = {"name": name, "state": m.get("state"), "reconciled": False,
+               "reason": "not in a working or paused state"}
+        if reset_session:
+            b.reset_session(name)
+            out["session_reset"] = True
+        return json.dumps(out, indent=2)
     if m.get("state") == "paused":
         # A paused member is the documented reason to call reconcile at all.
         b.patch_member(name, state="waiting", fail_streak=0, fail_at=0,
                        fail_seq=0, retry_after=0, last_fail_kind="")
-        return json.dumps({"name": name, "reconciled": True, "was": "paused"},
+        if reset_session:
+            b.reset_session(name)
+        return json.dumps({"name": name, "reconciled": True, "was": "paused",
+                           "session_reset": reset_session},
                           indent=2)
     try:
         from . import tmuxrun
@@ -847,8 +859,11 @@ def handle_reconcile(args: dict, **kw) -> str:
     if bool(args.get("advance")):
         fields["brief_delivered"] = True
     b.patch_member(name, **fields)
+    if reset_session:
+        b.reset_session(name)
     return json.dumps({"name": name, "reconciled": True,
                        "advanced_to": b.cursor(name) if args.get("advance") else None,
+                       "session_reset": reset_session,
                        "last_turn_log_tail": tail[-1200:]}, indent=2)
 
 
@@ -883,6 +898,7 @@ def handle_add(args: dict, **kw) -> str:
             readonly=readonly,
             writable_roots=args.get("writable_roots") or None,
             fork=(args.get("fork") or ""),
+            resume=bool(args.get("resume", False)),
         )
     except SystemExit as exc:            # engine's policy refusals are SystemExit
         return _err(exc)

@@ -8,7 +8,7 @@ What it adds:
              swarm_channel, swarm_model, swarm_title, swarm_join, swarm_ui,
              teamwork_init, teamwork_status, teamwork_milestone, teamwork_gate,
              teamwork_run, boost_run, scope_interview
-  slash      /swarm <status|read|post|tick|attach|capture|boards|use|init|title|add|join|watch|ui>
+  slash      /swarm <status|read|post|tick|attach|capture|reconcile|boards|use|init|title|add|join|watch|ui>
              /teamwork <status|init|start|gate|complete|scope|run>
              /boost <start|submit|break|status|run>
   cli        hermes swarm|teamwork|boost ...  (same subcommands, argparse)
@@ -124,12 +124,13 @@ def _slash(raw_args: str) -> str:
                 "  use KEY|PATH            bind this conversation to another board\n"
                 "  init [--title T]        create this conversation's board\n"
                 "  title [--title T | T]   set or update the board title\n"
-                "  add --name N --brief TEXT [--channels a,b] [--fork SRC]\n"
+                "  add --name N --brief TEXT [--channels a,b] [--fork SRC] [--resume]\n"
                 "  join --name N --channel CH [--create] [--topic TEXT]\n"
                 "  post --text TEXT [--channel CH] [--as NAME]\n"
                 "  read [--as NAME] [--limit N] [--status]\n"
                 "  tick [--max N] [--backend tmux|process] --cmd TEMPLATE\n"
                 "  capture NAME            tail of a member's last turn\n"
+                "  reconcile NAME [--advance] [--force] [--reset-session]\n"
                 "  attach NAME             tmux command to watch a member\n"
                 "  watch                   render the board once\n"
                 "  ui [start|stop|status] [--port N] [--host H] [--root R] [--profile P] [--readonly] [--auth-token T]")
@@ -222,6 +223,32 @@ def _slash(raw_args: str) -> str:
         if cmd == "capture":
             return tools.handle_capture({"root": root, "name": rest[0] if rest else ""},
                                         session_id=sid)
+        if cmd == "reconcile":
+            r_root = _arg(rest, "--root", "")
+            name = _arg(rest, "--name", "")
+            pos = []
+            i = 0
+            while i < len(rest):
+                tok = rest[i]
+                if tok in ("--root", "--name"):
+                    i += 2
+                    continue
+                if tok.startswith("--"):
+                    i += 1
+                    continue
+                pos.append(tok)
+                i += 1
+            if not r_root and pos and (name or boards.has_board(pos[0])):
+                r_root = pos.pop(0)
+            if not name and pos:
+                name = pos[0]
+            return tools.handle_reconcile({
+                "root": r_root,
+                "name": name,
+                "advance": _has(rest, "--advance"),
+                "force": _has(rest, "--force"),
+                "reset_session": _has(rest, "--reset-session"),
+            }, session_id=sid)
         if cmd == "attach":
             if not rest:
                 return "usage: /swarm attach NAME"
@@ -244,7 +271,8 @@ def _slash(raw_args: str) -> str:
             brief = _flag_text(rest, "--brief", "")
             b.add(_arg(rest, "--name"), brief,
                   channels=[c.strip() for c in channels.split(",") if c.strip()] or None,
-                  fork=fork)
+                  fork=fork,
+                  resume=_has(rest, "--resume"))
             return f"added {_arg(rest, '--name')} to {target}"
         if cmd == "ui":
             if _has(rest, "--stop"):
@@ -299,6 +327,12 @@ def _cli_setup(p) -> None:
     p.add_argument("--lines", type=int, default=60)
     p.add_argument("--dry-run", action="store_true")
     p.add_argument("--advance", action="store_true")
+    p.add_argument("--force", action="store_true",
+                   help="release even if the member lock is held (`reconcile`)")
+    p.add_argument("--resume", action="store_true",
+                   help="opt-in warm-session continuity across turns (`add`)")
+    p.add_argument("--reset-session", action="store_true",
+                   help="clear persisted last_session_id so next turn starts cold (`reconcile`)")
     p.add_argument("--once", action="store_true")
     p.add_argument("--interval", type=float, default=3.0)
     p.add_argument("--key", default="", help="board key or path for `use`")
@@ -340,9 +374,14 @@ def _cli(args) -> int:
         engine.cmd_watch(_ap.Namespace(root=tools._root(root), interval=args.interval, tail=3,
                                        once=args.once, session_name_hint="")); return 0
     if sub == "reconcile":
-        import argparse as _ap
-        engine.cmd_reconcile(_ap.Namespace(root=tools._root(root), name=args.name or "",
-                                           advance=args.advance)); return 0
+        print(tools.handle_reconcile({
+            "root": root,
+            "name": args.name or "",
+            "advance": args.advance,
+            "force": args.force,
+            "reset_session": args.reset_session,
+        }))
+        return 0
     if sub == "attach":
         from . import tmuxrun
         print(tmuxrun.attach_command(tmuxrun.session_name(tools._root(root), args.name or "")))
@@ -361,8 +400,9 @@ def _cli(args) -> int:
         b = engine.Board(target); b.init(args.title or "")
         b.add(args.name, args.brief or "",
               channels=(args.channels or "").split(",") if args.channels else None,
-              fork=args.fork or "")
-        print(json.dumps({"added": args.name, "root": b.root})); return 0
+              fork=args.fork or "",
+              resume=args.resume)
+        print(json.dumps({"added": args.name, "root": b.root, "resume": bool(args.resume)})); return 0
     if sub == "ui":
         if args.stop:
             print(tools.handle_ui({"action": "stop"})); return 0
@@ -672,8 +712,8 @@ def _cli_boost(args) -> int:
 def register(ctx) -> None:
     tools.register_tools(ctx)
     ctx.register_command("swarm", _slash,
-                         description="Swarm board: status, boards, post, tick, attach, title, join, ui",
-                         args_hint="status|boards|use|init|title|add|join|read|post|tick|capture|attach|ui")
+                         description="Swarm board: status, boards, post, tick, reconcile, attach, title, join, ui",
+                         args_hint="status|boards|use|init|title|add|join|read|post|tick|capture|reconcile|attach|ui")
     ctx.register_command("teamwork", _slash_teamwork,
                          description="Milestone-gated Teamwork orchestration",
                          args_hint="status|init|start|gate|complete|scope|run")

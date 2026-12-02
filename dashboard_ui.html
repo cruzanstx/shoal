@@ -535,6 +535,7 @@
     .badge-ws-branch { background: var(--violet-soft); border-color: rgba(168, 85, 247, 0.3); color: var(--violet); }
     .badge-ws-inherit { background: var(--bg-subtle); color: var(--text-muted); }
     .badge-fork { background: var(--amber-soft); border-color: rgba(245, 158, 11, 0.35); color: var(--amber); }
+    .badge-resume { background: var(--emerald-soft); border-color: rgba(16, 185, 129, 0.38); color: var(--emerald); }
     .badge-wake { background: var(--amber-soft); border-color: rgba(245, 158, 11, 0.45); color: var(--amber); }
     .badge-fail { background: var(--rose-soft); border-color: rgba(244, 63, 94, 0.42); color: var(--rose); }
     .badge-pass { background: var(--emerald-soft); border-color: rgba(16, 185, 129, 0.4); color: var(--emerald); }
@@ -1305,7 +1306,8 @@
       gap: 6px;
       align-items: center;
     }
-    .reconcile-row {
+    .reconcile-row,
+    .session-row {
       display: flex;
       align-items: center;
       justify-content: space-between;
@@ -1578,6 +1580,14 @@
               </form>
             </div>
 
+            <div id="sessionRow" class="session-row hidden">
+              <div style="display:flex;align-items:center;gap:6px;min-width:0;font-size:11.5px;color:var(--text-secondary)">
+                <span class="mono">Warm Session</span>
+                <span id="sessionIdHint" class="mono" style="color:var(--text-muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap"></span>
+              </div>
+              <button type="button" id="resetSessionBtn" class="btn btn-warn btn-sm">Reset Session</button>
+            </div>
+
             <div id="reconcileRow" class="reconcile-row hidden">
               <div style="display:flex;align-items:center;gap:10px">
                 <label class="check-label" title="Advance member cursor when reconciling">
@@ -1694,6 +1704,9 @@
       var $runnerInput = document.getElementById("runnerInput");
       var $modelSubmitBtn = document.getElementById("modelSubmitBtn");
       var $modelHint = document.getElementById("modelHint");
+      var $sessionRow = document.getElementById("sessionRow");
+      var $sessionIdHint = document.getElementById("sessionIdHint");
+      var $resetSessionBtn = document.getElementById("resetSessionBtn");
       var $reconcileRow = document.getElementById("reconcileRow");
       var $reconcileAdvance = document.getElementById("reconcileAdvance");
       var $reconcileForce = document.getElementById("reconcileForce");
@@ -2954,6 +2967,9 @@
         if (m.forked_from) {
           badges.push('<span class="badge badge-fork">forked ← @' + esc(m.forked_from) + '</span>');
         }
+        if (m.resume) {
+          badges.push('<span class="badge badge-resume" title="Warm session resume enabled">warm session</span>');
+        }
         if (m.wake_pending > 0 && st.key !== "killed") {
           badges.push('<span class="badge badge-wake">⚡ ' + esc(m.wake_pending) + ' pending</span>');
         }
@@ -2969,11 +2985,25 @@
         var runnerDisp = m.runner
           ? m.runner
           : (m.effective_runner ? (m.effective_runner + " (default)") : "(default)");
+        var lastSid = String(m.last_session_id || "").trim();
+        var hasWarmSession = Boolean(m.resume || lastSid);
+        var warmSessionKv = "";
+        if (hasWarmSession) {
+          var sessionDisp = m.resume
+            ? (lastSid ? ("resume · " + lastSid) : "resume · (cold)")
+            : ("resume off · " + lastSid);
+          warmSessionKv =
+            '<div class="kv-item" id="inspWarmSession" style="grid-column:span 2">' +
+              '<span class="kv-label">Warm Session</span>' +
+              '<span class="kv-val mono" title="' + esc(sessionDisp) + '">' + esc(sessionDisp) + '</span>' +
+            '</div>';
+        }
         $inspKv.innerHTML =
           '<div class="kv-item"><span class="kv-label">Cursor</span><span class="kv-val">#' + esc(m.cursor || 0) + ' (' + esc(m.wake_mode || "mentions") + ')</span></div>' +
           '<div class="kv-item"><span class="kv-label">Added By</span><span class="kv-val">@' + esc(m.added_by || "coordinator") + '</span></div>' +
           '<div class="kv-item"><span class="kv-label">Model</span><span class="kv-val" title="' + esc(modelDisp) + '">' + esc(modelDisp) + '</span></div>' +
           '<div class="kv-item"><span class="kv-label">Runner</span><span class="kv-val" title="' + esc(runnerDisp) + '">' + esc(runnerDisp) + '</span></div>' +
+          warmSessionKv +
           '<div class="kv-item" style="grid-column:span 2"><span class="kv-label">Channels</span><span class="kv-val">' + esc((m.channels || []).map(function (c) { return "#" + c; }).join(" ") || "#main") + '</span></div>';
 
         // Fork tab visibility
@@ -3005,10 +3035,12 @@
         if (state.readonly) {
           $inspectorReadonlyNotice.classList.remove("hidden");
           $modelSection.classList.add("hidden");
+          $sessionRow.classList.add("hidden");
           $reconcileRow.classList.add("hidden");
           $modelInput.disabled = true;
           $runnerInput.disabled = true;
           $modelSubmitBtn.disabled = true;
+          $resetSessionBtn.disabled = true;
           $reconcileBtn.disabled = true;
         } else {
           $inspectorReadonlyNotice.classList.add("hidden");
@@ -3026,6 +3058,17 @@
           $modelSubmitBtn.title = disableTip;
           $modelHint.textContent = isWorking ? "locked while working" : (isKilled ? "killed" : "parked · editable");
           $modelHint.style.color = isWorking ? "var(--amber)" : "var(--text-muted)";
+
+          // Warm session reset row shown when member has resume enabled or a persisted session
+          var showSessionRow = !isKilled && hasWarmSession;
+          $sessionRow.classList.toggle("hidden", !showSessionRow);
+          $sessionIdHint.textContent = lastSid ? lastSid : "(cold)";
+          $sessionIdHint.title = lastSid || "No persisted session";
+          var resetDisabled = !lastSid || isWorking;
+          $resetSessionBtn.disabled = resetDisabled;
+          $resetSessionBtn.title = isWorking
+            ? "Wait for member to park before resetting session"
+            : (!lastSid ? "No persisted session to reset" : "Clear last_session_id so next turn starts cold");
 
           // Reconcile button shown when working or paused
           var canReconcile = !isKilled && (m.state === "working" || m.state === "paused");
@@ -3119,6 +3162,29 @@
           fetchBoardSnapshot();
         }).catch(function (err) {
           showToast("Model switch failed: " + err.message, "err");
+        }).finally(function () {
+          renderInspector();
+        });
+      }
+
+      function handleResetSession() {
+        if (state.readonly) return;
+        var m = state.selectedMember ? findMember(state.selectedMember) : null;
+        if (!m || !state.currentRoot) return;
+        $resetSessionBtn.disabled = true;
+        apiPost("/api/reconcile", {
+          root: state.currentRoot,
+          name: m.name,
+          reset_session: true
+        }).then(function (res) {
+          if (res.session_reset) {
+            showToast("Reset warm session for @" + res.name, "ok");
+          } else {
+            showToast("Session not reset: " + (res.reason || (res.busy ? "member is busy" : "no change")), "err");
+          }
+          fetchBoardSnapshot();
+        }).catch(function (err) {
+          showToast("Reset session failed: " + err.message, "err");
         }).finally(function () {
           renderInspector();
         });
@@ -3363,6 +3429,7 @@
       });
 
       $modelForm.addEventListener("submit", handleModelSubmit);
+      $resetSessionBtn.addEventListener("click", handleResetSession);
       $reconcileBtn.addEventListener("click", handleReconcile);
 
       // Modal controls

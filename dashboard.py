@@ -508,6 +508,8 @@ def build_board_snapshot(
         entry["effective_model"] = explicit_model or default_model
         entry["effective_runner"] = explicit_runner or default_provider
         entry["model_source"] = "member" if explicit_model else ("default" if default_model else "unset")
+        entry["resume"] = bool(entry.get("resume"))
+        entry["last_session_id"] = str(entry.get("last_session_id") or "")
         entry["brief"] = _read_text(brief_path) if os.path.isfile(brief_path) else ""
         entry["fork_context"] = _read_text(fork_path) if os.path.isfile(fork_path) else ""
         entry["has_turn_log"] = os.path.isfile(log_path)
@@ -748,6 +750,7 @@ def _handle_reconcile(payload: dict[str, Any], default_root: str) -> tuple[int, 
         return HTTPStatus.BAD_REQUEST, {"error": "missing member name"}
     advance = bool(payload.get("advance"))
     force = bool(payload.get("force"))
+    reset_session = bool(payload.get("reset_session"))
 
     b = engine.Board(norm)
     m = (b.load().get("members") or {}).get(name)
@@ -756,6 +759,16 @@ def _handle_reconcile(payload: dict[str, Any], default_root: str) -> tuple[int, 
 
     state = m.get("state")
     if state not in ("working", "paused"):
+        if reset_session:
+            res = b.reset_session(name)
+            return HTTPStatus.OK, {
+                "ok": True,
+                "name": name,
+                "state": state,
+                "reconciled": False,
+                "session_reset": True,
+                "previous_session_id": res.get("previous_session_id", ""),
+            }
         return HTTPStatus.OK, {
             "ok": True,
             "name": name,
@@ -774,12 +787,18 @@ def _handle_reconcile(payload: dict[str, Any], default_root: str) -> tuple[int, 
             retry_after=0,
             last_fail_kind="",
         )
-        return HTTPStatus.OK, {
+        out: dict[str, Any] = {
             "ok": True,
             "name": name,
             "reconciled": True,
             "was": "paused",
+            "session_reset": False,
         }
+        if reset_session:
+            res = b.reset_session(name)
+            out["session_reset"] = True
+            out["previous_session_id"] = res.get("previous_session_id", "")
+        return HTTPStatus.OK, out
 
     if tmuxrun is not None:
         try:
@@ -789,6 +808,7 @@ def _handle_reconcile(payload: dict[str, Any], default_root: str) -> tuple[int, 
                     "name": name,
                     "reconciled": False,
                     "busy": True,
+                    "session_reset": False,
                     "reason": (
                         "the turn is still running; wait for it, or pass "
                         "force=true if you know it is wedged"
@@ -803,13 +823,19 @@ def _handle_reconcile(payload: dict[str, Any], default_root: str) -> tuple[int, 
     if advance:
         fields["brief_delivered"] = True
     b.patch_member(name, **fields)
-    return HTTPStatus.OK, {
+    out = {
         "ok": True,
         "name": name,
         "reconciled": True,
         "was": "working",
         "advanced_to": b.cursor(name) if advance else None,
+        "session_reset": False,
     }
+    if reset_session:
+        res = b.reset_session(name)
+        out["session_reset"] = True
+        out["previous_session_id"] = res.get("previous_session_id", "")
+    return HTTPStatus.OK, out
 
 
 def _handle_model(payload: dict[str, Any], default_root: str) -> tuple[int, dict[str, Any]]:

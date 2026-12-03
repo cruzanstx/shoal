@@ -36,6 +36,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from http import HTTPStatus
+from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 
@@ -685,8 +686,13 @@ def _check_local_origin(headers: Any) -> tuple[bool, str]:
     return True, ""
 
 
-def _check_auth_token(headers: Any, expected_token: str) -> tuple[bool, str]:
-    """Validate Authorization: Bearer <token> or X-Shoal-Token: <token>."""
+def _check_auth_token(
+    headers: Any,
+    expected_token: str,
+    *,
+    allow_cookie: bool = False,
+) -> tuple[bool, str]:
+    """Validate Authorization: Bearer <token>, X-Shoal-Token: <token>, or (for reads/SSE) HttpOnly shoal_token cookie."""
     supplied = ""
     auth_hdr = (headers.get("Authorization") or "").strip()
     if auth_hdr:
@@ -695,6 +701,16 @@ def _check_auth_token(headers: Any, expected_token: str) -> tuple[bool, str]:
             supplied = parts[1].strip()
     if not supplied:
         supplied = (headers.get("X-Shoal-Token") or "").strip()
+    if not supplied and allow_cookie:
+        cookie_hdr = (headers.get("Cookie") or "").strip()
+        if cookie_hdr:
+            try:
+                jar = SimpleCookie()
+                jar.load(cookie_hdr)
+                if "shoal_token" in jar:
+                    supplied = (jar["shoal_token"].value or "").strip()
+            except Exception:
+                supplied = ""
     if not supplied:
         return (
             False,
@@ -958,7 +974,9 @@ class DashboardHandler(BaseHTTPRequestHandler):
                     extra_headers={"WWW-Authenticate": 'Bearer realm="shoal-dashboard"'},
                 )
                 return False
-            ok, err_msg = _check_auth_token(self.headers, self.server.auth_token)
+            ok, err_msg = _check_auth_token(
+                self.headers, self.server.auth_token, allow_cookie=not is_mutation
+            )
             if not ok:
                 self._send_json(
                     HTTPStatus.UNAUTHORIZED,
@@ -970,7 +988,9 @@ class DashboardHandler(BaseHTTPRequestHandler):
         if not self.server.auth_token:
             return True
         if is_mutation:
-            ok, err_msg = _check_auth_token(self.headers, self.server.auth_token)
+            ok, err_msg = _check_auth_token(
+                self.headers, self.server.auth_token, allow_cookie=not is_mutation
+            )
             if not ok:
                 self._send_json(
                     HTTPStatus.UNAUTHORIZED,
@@ -1142,6 +1162,35 @@ class DashboardHandler(BaseHTTPRequestHandler):
     def do_POST(self) -> None:
         parsed = urllib.parse.urlparse(self.path)
         path = parsed.path
+
+        if path == "/api/auth":
+            if self.server.is_loopback:
+                ok, err_msg = _check_local_origin(self.headers)
+                if not ok:
+                    self._send_json(HTTPStatus.FORBIDDEN, {"error": err_msg})
+                    return
+            if not self.server.auth_token:
+                self._send_json(HTTPStatus.OK, {"ok": True, "auth_required": False})
+                return
+            ok, err_msg = _check_auth_token(self.headers, self.server.auth_token, allow_cookie=False)
+            if not ok:
+                self._send_json(
+                    HTTPStatus.UNAUTHORIZED,
+                    {"error": err_msg},
+                    extra_headers={
+                        "WWW-Authenticate": 'Bearer realm="shoal-dashboard"',
+                        "Set-Cookie": "shoal_token=; HttpOnly; SameSite=Strict; Path=/api; Max-Age=0",
+                    },
+                )
+                return
+            self._send_json(
+                HTTPStatus.OK,
+                {"ok": True, "auth_required": True},
+                extra_headers={
+                    "Set-Cookie": f"shoal_token={self.server.auth_token}; HttpOnly; SameSite=Strict; Path=/api",
+                },
+            )
+            return
 
         if self.server.readonly:
             self._send_json(

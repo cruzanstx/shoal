@@ -849,6 +849,43 @@ try:
                 },
             )
             check("non-loopback+token POST /api/post valid token -> 200", code, 200)
+
+            # POST /api/auth sets HttpOnly SameSite=Strict cookie for EventSource SSE
+            code, _ = http_json(nt_url, "/api/auth", method="POST", body={})
+            check("non-loopback+token POST /api/auth without token -> 401", code, 401)
+
+            req_auth = urllib.request.Request(
+                f"{nt_url}/api/auth",
+                data=b"{}",
+                headers={"Content-Type": "application/json", "X-Shoal-Token": TOKEN},
+                method="POST",
+            )
+            with urllib.request.urlopen(req_auth, timeout=5.0) as resp:
+                check("non-loopback+token POST /api/auth valid token -> 200", int(resp.status), 200)
+                set_cookie = resp.headers.get("Set-Cookie", "")
+                check("POST /api/auth sets HttpOnly SameSite=Strict shoal_token cookie",
+                      f"shoal_token={TOKEN}" in set_cookie and "HttpOnly" in set_cookie and "SameSite=Strict" in set_cookie,
+                      True)
+
+            # Cookie authenticates GET /api/boards and GET /api/events (browser EventSource)
+            code, _ = http_json(nt_url, "/api/boards", headers={"Cookie": f"shoal_token={TOKEN}"})
+            check("non-loopback+token GET /api/boards with cookie -> 200", code, 200)
+
+            req_cookie_sse = urllib.request.Request(
+                f"{nt_url}/api/events?{qb_nt}",
+                headers={"Cookie": f"shoal_token={TOKEN}"},
+                method="GET",
+            )
+            with urllib.request.urlopen(req_cookie_sse, timeout=5.0) as resp:
+                check("non-loopback+token GET /api/events with cookie -> 200", int(resp.status), 200)
+
+            # Cookie alone must NOT authorize POST mutations (CSRF protection)
+            code, _ = http_json(
+                nt_url, "/api/post", method="POST",
+                body={"root": bb.root, "text": "cookie csrf attempt"},
+                headers={"Cookie": f"shoal_token={TOKEN}"},
+            )
+            check("non-loopback+token POST /api/post with cookie only -> 401", code, 401)
         finally:
             srv_nt.shutdown()
             srv_nt.server_close()

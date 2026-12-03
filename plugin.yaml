@@ -38,7 +38,7 @@ provides_tools:
   - boost_run
   - scope_interview
 provides_commands:
-  - swarm
+  - shoal
   - teamwork
   - boost
 provides_cli_commands:

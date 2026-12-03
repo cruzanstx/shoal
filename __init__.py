@@ -110,7 +110,7 @@ def _flag_text(rest: list[str], flag: str, default: str = "") -> str:
 
 
 def _slash(raw_args: str) -> str:
-    """`/swarm ...` — one line of text back to the chat."""
+    """`/shoal ...` — direct board control (one line of text back to chat)."""
     try:
         from gateway.session_context import get_session_env
         sid = get_session_env("HERMES_SESSION_ID") or ""
@@ -118,7 +118,7 @@ def _slash(raw_args: str) -> str:
         sid = ""
     argv = (raw_args or "").split()
     if not argv or argv[0] in ("help", "-h", "--help"):
-        return ("/swarm <command>\n"
+        return ("/shoal <command>   (tip: use /swarm <goal> to start a coordinator swarm)\n"
                 "  status                  this conversation's board\n"
                 "  boards                  every board, and which one we're on\n"
                 "  use KEY|PATH            bind this conversation to another board\n"
@@ -297,9 +297,9 @@ def _slash(raw_args: str) -> str:
             if _has(rest, "--auth-token"):
                 ui_args["auth_token"] = _arg(rest, "--auth-token", "")
             return tools.handle_ui(ui_args, session_id=sid)
-        return f"unknown /swarm command {cmd!r}; try /swarm help"
+        return f"unknown /shoal command {cmd!r}; try /shoal help (or use /swarm <goal> to start a swarm)"
     except (IndexError, ValueError, SystemExit) as exc:
-        return f"/swarm {cmd} failed: {exc}"
+        return f"/shoal {cmd} failed: {exc}"
 
 
 def _cli_setup(p) -> None:
@@ -711,8 +711,8 @@ def _cli_boost(args) -> int:
 
 def register(ctx) -> None:
     tools.register_tools(ctx)
-    ctx.register_command("swarm", _slash,
-                         description="Swarm board: status, boards, post, tick, reconcile, attach, title, join, ui",
+    ctx.register_command("shoal", _slash,
+                         description="Shoal board control: status, boards, post, tick, reconcile, attach, title, join, ui",
                          args_hint="status|boards|use|init|title|add|join|read|post|tick|capture|reconcile|attach|ui")
     ctx.register_command("teamwork", _slash_teamwork,
                          description="Milestone-gated Teamwork orchestration",
@@ -729,5 +729,5 @@ def register(ctx) -> None:
     # Note: Hermes v0.21.6 PluginContext does not expose `register_idle_task`.
     # Unattended execution is driven explicitly via `hermes teamwork run` /
     # `hermes boost run` (and `/teamwork run` / `/boost run`).
-    logger.info("%s: registered %d tools, /swarm, /teamwork, /boost",
+    logger.info("%s: registered %d tools, /shoal, /teamwork, /boost",
                 PLUGIN_NAME, len(tools.TOOLS))

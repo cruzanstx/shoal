@@ -92,8 +92,11 @@ check("all swarm tools registered", sorted(t["name"] for t in ctx.tools),
        "teamwork_status"])
 check("exactly 26 tools registered", len(ctx.tools), 26)
 check("one toolset", {t["toolset"] for t in ctx.tools}, {"swarm"})
-check("/swarm, /teamwork, /boost registered",
-      [c["name"] for c in ctx.commands], ["swarm", "teamwork", "boost"])
+check("/shoal, /teamwork, /boost registered",
+      [c["name"] for c in ctx.commands], ["shoal", "teamwork", "boost"])
+_swarm_skill_md = os.path.join(PKG, "skills", "swarm", "SKILL.md")
+check("skills/swarm/SKILL.md exists for /swarm <goal> prompt expansion",
+      os.path.isfile(_swarm_skill_md) and "name: swarm" in open(_swarm_skill_md).read(), True)
 check("hermes swarm, teamwork, boost registered",
       [c["name"] for c in ctx.cli], ["swarm", "teamwork", "boost"])
 

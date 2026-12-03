@@ -1878,6 +1878,20 @@
         return hdrs;
       }
 
+      function syncAuthSession() {
+        if (!state.authToken) return Promise.resolve();
+        return fetch("/api/auth", {
+          method: "POST",
+          headers: authHeaders({ "Content-Type": "application/json" }),
+          body: "{}"
+        }).then(function (res) {
+          if (res.status === 401) {
+            state.authRequired = true;
+            renderServerModePills();
+          }
+        }).catch(function () {});
+      }
+
       function apiGet(url) {
         return fetch(url, { cache: "no-store", headers: authHeaders() }).then(function (res) {
           return res.json().then(function (data) {
@@ -3237,7 +3251,9 @@
           else sessionStorage.removeItem("shoal-dashboard-token");
         } catch (_) {}
         renderServerModePills();
-        fetchBoards(true);
+        syncAuthSession().then(function () {
+          fetchBoards(true);
+        });
       });
 
       // Workspace tabs
@@ -3456,8 +3472,26 @@
       });
 
       /* -------------------- Boot -------------------- */
+      (function ingestHashToken() {
+        try {
+          var h = window.location.hash || "";
+          var m = h.match(/(?:^#|&)token=([^&]+)/);
+          if (m && m[1]) {
+            var tok = decodeURIComponent(m[1]).trim();
+            if (tok) {
+              state.authToken = tok;
+              sessionStorage.setItem("shoal-dashboard-token", tok);
+            }
+            if (window.history && window.history.replaceState) {
+              window.history.replaceState(null, "", window.location.pathname + window.location.search);
+            }
+          }
+        } catch (_) {}
+      })();
       renderThemeIcon();
-      fetchBoards(true);
+      syncAuthSession().then(function () {
+        fetchBoards(true);
+      });
     })();
   </script>
 </body>

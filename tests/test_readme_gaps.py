@@ -104,9 +104,12 @@ try:
         "brief_delivered", "wake_mode", "channels", "model", "runner",
         "readonly", "added_by", "forked_from", "resume", "last_session_id",
         "fail_streak", "last_fail_kind", "retry_after", "workspace",
+        # Derived, never stored: a parked member with nothing addressed to it
+        # has finished its work. `waiting` alone cannot say that.
+        "done",
     ])
     alpha_st = st["members"][0]
-    check("member entry has all 20 required keys", sorted(alpha_st.keys()), expected_fields)
+    check("member entry has all 21 required keys", sorted(alpha_st.keys()), expected_fields)
     check("alpha wake_pending == 1", alpha_st["wake_pending"], 1)
     check("alpha model & runner", (alpha_st["model"], alpha_st["runner"]), ("claude-opus", "anthropic"))
     check("alpha fail_streak & kind", (alpha_st["fail_streak"], alpha_st["last_fail_kind"]), (2, "quota"))

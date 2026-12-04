@@ -871,6 +871,16 @@ try:
             code, _ = http_json(nt_url, "/api/boards", headers={"Cookie": f"shoal_token={TOKEN}"})
             check("non-loopback+token GET /api/boards with cookie -> 200", code, 200)
 
+            code, _ = http_json(nt_url, "/api/models")
+            check("non-loopback+token GET /api/models without token -> 401", code, 401)
+            code, mcat = http_json(nt_url, "/api/models", headers={"Cookie": f"shoal_token={TOKEN}"})
+            check("non-loopback+token GET /api/models with cookie -> 200", code, 200)
+            check("GET /api/models returns models and runners lists",
+                  isinstance(mcat.get("models"), list) and isinstance(mcat.get("runners"), list), True)
+            ui_src = open(os.path.join(dashboard._HERE, "dashboard_ui.html"), encoding="utf-8").read()
+            check("dashboard_ui.html has modelSelect & runnerSelect dropdowns",
+                  'id="modelSelect"' in ui_src and 'id="runnerSelect"' in ui_src, True)
+
             req_cookie_sse = urllib.request.Request(
                 f"{nt_url}/api/events?{qb_nt}",
                 headers={"Cookie": f"shoal_token={TOKEN}"},

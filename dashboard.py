@@ -376,6 +376,156 @@ def _read_hermes_default_model(profile: str | None = None) -> tuple[str, str]:
     return "", ""
 
 
+def _parse_hermes_catalog_file(cfg_path: str) -> tuple[str, str, list[dict[str, str]], list[str]]:
+    """Extract (default_model, default_provider, models, runners) from a Hermes config.yaml.
+
+    Uses PyYAML when installed, falling back to the stdlib parser so
+    dashboard.py remains zero-dependency.
+    """
+    default_model, default_provider = _parse_hermes_config_yaml(cfg_path)
+    models: list[dict[str, str]] = []
+    runners: list[str] = []
+    seen_models: set[tuple[str, str]] = set()
+    seen_runners: set[str] = set()
+
+    def _add_runner(r: str) -> None:
+        r = str(r or "").strip()
+        if r and r not in seen_runners:
+            seen_runners.add(r)
+            runners.append(r)
+
+    def _add_model(m: str, r: str, source: str) -> None:
+        m = str(m or "").strip()
+        r = str(r or "").strip()
+        if r:
+            _add_runner(r)
+        if not m:
+            return
+        key = (m, r)
+        if key not in seen_models:
+            seen_models.add(key)
+            models.append({"model": m, "runner": r, "source": source})
+
+    if default_model or default_provider:
+        _add_model(default_model, default_provider, "default")
+
+    parsed: dict[str, Any] | None = None
+    try:
+        import yaml  # type: ignore
+
+        with open(cfg_path, "r", encoding="utf-8", errors="replace") as f:
+            raw = yaml.safe_load(f)
+        if isinstance(raw, dict):
+            parsed = raw
+    except Exception:
+        parsed = None
+
+    if parsed is not None:
+        m_sec = parsed.get("model")
+        if isinstance(m_sec, dict):
+            dm = str(m_sec.get("default") or m_sec.get("model") or "").strip()
+            dp = str(m_sec.get("provider") or "").strip()
+            if dm or dp:
+                default_model = default_model or dm
+                default_provider = default_provider or dp
+                _add_model(dm, dp, "default")
+
+        cps = parsed.get("custom_providers")
+        if isinstance(cps, list):
+            for cp in cps:
+                if not isinstance(cp, dict):
+                    continue
+                pname = str(cp.get("name") or "").strip()
+                if pname:
+                    _add_runner(pname)
+                cp_models = cp.get("models")
+                if isinstance(cp_models, dict):
+                    for mid in cp_models.keys():
+                        _add_model(str(mid), pname, pname or "custom_provider")
+                elif isinstance(cp_models, list):
+                    for item in cp_models:
+                        if isinstance(item, str):
+                            _add_model(item, pname, pname or "custom_provider")
+                        elif isinstance(item, dict):
+                            mid = str(item.get("id") or item.get("name") or item.get("model") or "").strip()
+                            _add_model(mid, pname, pname or "custom_provider")
+
+        fps = parsed.get("fallback_providers")
+        if isinstance(fps, list):
+            for fp in fps:
+                if not isinstance(fp, dict):
+                    continue
+                _add_model(str(fp.get("model") or ""), str(fp.get("provider") or ""), "fallback")
+
+        aux = parsed.get("auxiliary_models")
+        if isinstance(aux, dict):
+            for role_name, entry in aux.items():
+                if isinstance(entry, dict):
+                    _add_model(str(entry.get("model") or ""), str(entry.get("provider") or ""), f"aux:{role_name}")
+
+        aliases = parsed.get("model_aliases")
+        if isinstance(aliases, dict):
+            for alias_name, entry in aliases.items():
+                if isinstance(entry, dict):
+                    _add_model(str(entry.get("model") or ""), str(entry.get("provider") or ""), f"alias:{alias_name}")
+
+    return default_model, default_provider, models, runners
+
+
+def read_hermes_model_catalog(profile: str | None = None) -> dict[str, Any]:
+    """Build the available Hermes model & provider/runner catalog for dashboard dropdowns."""
+    hermes_home = os.path.abspath(
+        os.path.expanduser(os.environ.get("HERMES_HOME") or "~/.hermes")
+    )
+    try:
+        active_profile = _resolve_hermes_profile(profile)
+    except ValueError:
+        active_profile = ""
+
+    candidates: list[str] = []
+    if active_profile:
+        candidates.append(os.path.join(hermes_home, "profiles", active_profile, "config.yaml"))
+        if os.path.basename(os.path.dirname(hermes_home)) == "profiles":
+            candidates.append(os.path.join(os.path.dirname(hermes_home), active_profile, "config.yaml"))
+    candidates.append(os.path.join(hermes_home, "config.yaml"))
+
+    seen_paths: set[str] = set()
+    default_model = ""
+    default_runner = ""
+    all_models: list[dict[str, str]] = []
+    all_runners: list[str] = []
+    seen_models: set[tuple[str, str]] = set()
+    seen_runners: set[str] = set()
+
+    for cfg_path in candidates:
+        real = os.path.abspath(cfg_path)
+        if real in seen_paths or not os.path.isfile(real):
+            continue
+        seen_paths.add(real)
+        dm, dp, ms, rs = _parse_hermes_catalog_file(real)
+        if not default_model and dm:
+            default_model = dm
+        if not default_runner and dp:
+            default_runner = dp
+        for r in rs:
+            if r not in seen_runners:
+                seen_runners.add(r)
+                all_runners.append(r)
+        for item in ms:
+            key = (item["model"], item["runner"])
+            if key not in seen_models:
+                seen_models.add(key)
+                all_models.append(item)
+
+    return {
+        "default_model": default_model,
+        "default_runner": default_runner,
+        "hermes_profile": active_profile,
+        "models": all_models,
+        "runners": all_runners,
+    }
+
+
 def _tmux_hints(root: str, name: str, role: str, has_tmux_bin: bool) -> tuple[str, str]:
     if not has_tmux_bin or tmuxrun is None:
         return "", ""
@@ -1038,6 +1188,10 @@ class DashboardHandler(BaseHTTPRequestHandler):
             payload["hermes_profile"] = self.server.profile
             payload["auth_required"] = bool(self.server.auth_token)
             self._send_json(HTTPStatus.OK, payload)
+            return
+
+        if path == "/api/models":
+            self._send_json(HTTPStatus.OK, read_hermes_model_catalog(profile=self.server.profile))
             return
 
         if path == "/api/board":

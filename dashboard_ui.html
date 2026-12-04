@@ -1574,8 +1574,18 @@
                 <span id="modelHint" class="mono" style="font-weight:500;text-transform:none"></span>
               </div>
               <form id="modelForm" class="model-form">
-                <input type="text" id="modelInput" class="field-input mono" placeholder="model (e.g. opus)" autocomplete="off" />
-                <input type="text" id="runnerInput" class="field-input mono" placeholder="runner (optional)" autocomplete="off" />
+                <div style="display:flex;flex-direction:column;gap:4px;min-width:0;flex:1">
+                  <select id="modelSelect" class="field-input mono" aria-label="Select model">
+                    <option value="">(Hermes default)</option>
+                  </select>
+                  <input type="text" id="modelInput" class="field-input mono hidden" placeholder="custom model id" autocomplete="off" />
+                </div>
+                <div style="display:flex;flex-direction:column;gap:4px;min-width:0;flex:1">
+                  <select id="runnerSelect" class="field-input mono" aria-label="Select runner or provider">
+                    <option value="">(default provider)</option>
+                  </select>
+                  <input type="text" id="runnerInput" class="field-input mono hidden" placeholder="custom runner/provider" autocomplete="off" />
+                </div>
                 <button type="submit" id="modelSubmitBtn" class="btn btn-primary btn-sm" style="height:31px">Apply</button>
               </form>
             </div>
@@ -1656,6 +1666,7 @@
         readonly: false,
         hermesProfile: "",
         authRequired: false,
+        modelCatalog: { default_model: "", default_runner: "", models: [], runners: [] },
         authToken: (function () {
           try { return sessionStorage.getItem("shoal-dashboard-token") || ""; } catch (_) { return ""; }
         })()
@@ -1700,6 +1711,8 @@
       var $inspectorReadonlyNotice = document.getElementById("inspectorReadonlyNotice");
       var $modelSection = document.getElementById("modelSection");
       var $modelForm = document.getElementById("modelForm");
+      var $modelSelect = document.getElementById("modelSelect");
+      var $runnerSelect = document.getElementById("runnerSelect");
       var $modelInput = document.getElementById("modelInput");
       var $runnerInput = document.getElementById("runnerInput");
       var $modelSubmitBtn = document.getElementById("modelSubmitBtn");
@@ -1920,6 +1933,100 @@
             return data;
           });
         });
+      }
+
+      function fetchModelCatalog() {
+        return apiGet("/api/models").then(function (data) {
+          if (data && typeof data === "object") {
+            state.modelCatalog = {
+              default_model: data.default_model || "",
+              default_runner: data.default_runner || "",
+              models: Array.isArray(data.models) ? data.models : [],
+              runners: Array.isArray(data.runners) ? data.runners : []
+            };
+            renderModelCatalogOptions();
+            if (state.selectedMember) {
+              var m = findMember(state.selectedMember);
+              if (m) syncModelDropdowns(m);
+            }
+          }
+        }).catch(function () {});
+      }
+
+      function renderModelCatalogOptions() {
+        var cat = state.modelCatalog || { default_model: "", default_runner: "", models: [], runners: [] };
+        var curModelSel = $modelSelect.value;
+        var curRunnerSel = $runnerSelect.value;
+
+        var mHtml = '<option value="">' + esc(cat.default_model ? "(default: " + cat.default_model + ")" : "(Hermes default)") + '</option>';
+        var groups = {};
+        var groupOrder = [];
+        var seenM = {};
+        (cat.models || []).forEach(function (item) {
+          if (!item || !item.model) return;
+          var key = item.model + "||" + (item.runner || "");
+          if (seenM[key]) return;
+          seenM[key] = true;
+          var grp = item.runner || item.source || "other";
+          if (!groups[grp]) {
+            groups[grp] = [];
+            groupOrder.push(grp);
+          }
+          groups[grp].push(item);
+        });
+        groupOrder.forEach(function (grp) {
+          mHtml += '<optgroup label="' + esc(grp) + '">';
+          groups[grp].forEach(function (item) {
+            mHtml += '<option value="' + esc(item.model) + '" data-runner="' + esc(item.runner || "") + '">' + esc(item.model) + '</option>';
+          });
+          mHtml += '</optgroup>';
+        });
+        mHtml += '<option value="__custom__">Custom model…</option>';
+        $modelSelect.innerHTML = mHtml;
+
+        var rHtml = '<option value="">' + esc(cat.default_runner ? "(default: " + cat.default_runner + ")" : "(default provider)") + '</option>';
+        var seenR = {};
+        (cat.runners || []).forEach(function (r) {
+          if (!r || seenR[r]) return;
+          seenR[r] = true;
+          rHtml += '<option value="' + esc(r) + '">' + esc(r) + '</option>';
+        });
+        rHtml += '<option value="__custom__">Custom runner…</option>';
+        $runnerSelect.innerHTML = rHtml;
+
+        if (curModelSel) $modelSelect.value = curModelSel;
+        if (curRunnerSel) $runnerSelect.value = curRunnerSel;
+      }
+
+      function setSelectOrCustom($sel, $inp, val) {
+        var v = (val || "").trim();
+        if (!v) {
+          $sel.value = "";
+          $inp.value = "";
+          $inp.classList.add("hidden");
+          return;
+        }
+        var found = false;
+        for (var i = 0; i < $sel.options.length; i++) {
+          if ($sel.options[i].value === v) {
+            found = true;
+            break;
+          }
+        }
+        if (found) {
+          $sel.value = v;
+          $inp.value = v;
+          $inp.classList.add("hidden");
+        } else {
+          $sel.value = "__custom__";
+          $inp.value = v;
+          $inp.classList.remove("hidden");
+        }
+      }
+
+      function syncModelDropdowns(m) {
+        setSelectOrCustom($modelSelect, $modelInput, m.model || "");
+        setSelectOrCustom($runnerSelect, $runnerInput, m.runner || "");
       }
 
       function fetchBoards(initialLoad) {
@@ -3037,10 +3144,9 @@
 
         renderInspectorBody();
 
-        // Sync model/runner inputs only when switching member so we never overwrite active typing
+        // Sync model/runner dropdowns only when switching member so we never overwrite active edits
         if (state.lastModelSyncedMember !== m.name) {
-          $modelInput.value = m.model || "";
-          $runnerInput.value = m.runner || "";
+          syncModelDropdowns(m);
           state.lastModelSyncedMember = m.name;
         }
 
@@ -3051,6 +3157,8 @@
           $modelSection.classList.add("hidden");
           $sessionRow.classList.add("hidden");
           $reconcileRow.classList.add("hidden");
+          $modelSelect.disabled = true;
+          $runnerSelect.disabled = true;
           $modelInput.disabled = true;
           $runnerInput.disabled = true;
           $modelSubmitBtn.disabled = true;
@@ -3060,6 +3168,8 @@
           $inspectorReadonlyNotice.classList.add("hidden");
           $modelSection.classList.remove("hidden");
           var modelDisabled = isWorking || isKilled;
+          $modelSelect.disabled = modelDisabled;
+          $runnerSelect.disabled = modelDisabled;
           $modelInput.disabled = modelDisabled;
           $runnerInput.disabled = modelDisabled;
           $modelSubmitBtn.disabled = modelDisabled;
@@ -3155,8 +3265,8 @@
         if (state.readonly) return;
         var m = state.selectedMember ? findMember(state.selectedMember) : null;
         if (!m || !state.currentRoot) return;
-        var modelVal = $modelInput.value.trim();
-        var runnerVal = $runnerInput.value.trim();
+        var modelVal = ($modelSelect.value === "__custom__" ? $modelInput.value : $modelSelect.value).trim();
+        var runnerVal = ($runnerSelect.value === "__custom__" ? $runnerInput.value : $runnerSelect.value).trim();
         var payload = { root: state.currentRoot, name: m.name };
         if (modelVal !== (m.model || "")) payload.model = modelVal;
         if (runnerVal !== (m.runner || "")) payload.runner = runnerVal;
@@ -3166,7 +3276,7 @@
           if (runnerVal) payload.runner = runnerVal;
         }
         if (payload.model === undefined && payload.runner === undefined) {
-          showToast("Enter a model or runner to apply", "err");
+          showToast("Select a model or runner to apply", "err");
           return;
         }
         $modelSubmitBtn.disabled = true;
@@ -3252,6 +3362,7 @@
         } catch (_) {}
         renderServerModePills();
         syncAuthSession().then(function () {
+          fetchModelCatalog();
           fetchBoards(true);
         });
       });
@@ -3444,6 +3555,31 @@
         if (state.selectedMember) fetchMemberLog(state.selectedMember, false);
       });
 
+      $modelSelect.addEventListener("change", function () {
+        var val = $modelSelect.value;
+        if (val === "__custom__") {
+          $modelInput.classList.remove("hidden");
+          $modelInput.focus();
+          return;
+        }
+        $modelInput.classList.add("hidden");
+        $modelInput.value = val;
+        var opt = $modelSelect.options[$modelSelect.selectedIndex];
+        var matchedRunner = opt ? (opt.getAttribute("data-runner") || "") : "";
+        if (matchedRunner) {
+          setSelectOrCustom($runnerSelect, $runnerInput, matchedRunner);
+        }
+      });
+      $runnerSelect.addEventListener("change", function () {
+        var val = $runnerSelect.value;
+        if (val === "__custom__") {
+          $runnerInput.classList.remove("hidden");
+          $runnerInput.focus();
+        } else {
+          $runnerInput.classList.add("hidden");
+          $runnerInput.value = val;
+        }
+      });
       $modelForm.addEventListener("submit", handleModelSubmit);
       $resetSessionBtn.addEventListener("click", handleResetSession);
       $reconcileBtn.addEventListener("click", handleReconcile);
@@ -3490,6 +3626,7 @@
       })();
       renderThemeIcon();
       syncAuthSession().then(function () {
+        fetchModelCatalog();
         fetchBoards(true);
       });
     })();

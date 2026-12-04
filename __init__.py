@@ -130,7 +130,7 @@ def _slash(raw_args: str) -> str:
                 "  read [--as NAME] [--limit N] [--status]\n"
                 "  tick [--max N] [--backend tmux|process] --cmd TEMPLATE\n"
                 "  capture NAME            tail of a member's last turn\n"
-                "  reconcile NAME [--advance] [--force] [--reset-session]\n"
+                "  reconcile NAME [--advance] [--force] [--reset-session] [--session-only]\n"
                 "  attach NAME             tmux command to watch a member\n"
                 "  watch                   render the board once\n"
                 "  ui [start|stop|status] [--port N] [--host H] [--root R] [--profile P] [--readonly] [--auth-token T]")
@@ -248,6 +248,7 @@ def _slash(raw_args: str) -> str:
                 "advance": _has(rest, "--advance"),
                 "force": _has(rest, "--force"),
                 "reset_session": _has(rest, "--reset-session"),
+                "session_only": _has(rest, "--session-only"),
             }, session_id=sid)
         if cmd == "attach":
             if not rest:
@@ -333,6 +334,8 @@ def _cli_setup(p) -> None:
                    help="opt-in warm-session continuity across turns (`add`)")
     p.add_argument("--reset-session", action="store_true",
                    help="clear persisted last_session_id so next turn starts cold (`reconcile`)")
+    p.add_argument("--session-only", action="store_true",
+                   help="only clear last_session_id without changing state, fail_streak, or cursor (`reconcile`)")
     p.add_argument("--once", action="store_true")
     p.add_argument("--interval", type=float, default=3.0)
     p.add_argument("--key", default="", help="board key or path for `use`")
@@ -374,13 +377,21 @@ def _cli(args) -> int:
         engine.cmd_watch(_ap.Namespace(root=tools._root(root), interval=args.interval, tail=3,
                                        once=args.once, session_name_hint="")); return 0
     if sub == "reconcile":
-        print(tools.handle_reconcile({
+        out = tools.handle_reconcile({
             "root": root,
             "name": args.name or "",
             "advance": args.advance,
             "force": args.force,
             "reset_session": args.reset_session,
-        }))
+            "session_only": args.session_only,
+        })
+        print(out)
+        try:
+            payload = json.loads(out)
+            if isinstance(payload, dict) and "error" in payload:
+                return 1
+        except ValueError:
+            return 1
         return 0
     if sub == "attach":
         from . import tmuxrun

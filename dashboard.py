@@ -11,6 +11,7 @@ the Python standard library:
   - GET  /api/events         Server-Sent Events watching board file fingerprints
   - POST /api/post           post a message to the board (localhost-only)
   - POST /api/reconcile      reconcile a working/paused member (localhost-only)
+  - POST /api/reset-session  clear a member's warm session without reconciling (localhost-only)
   - POST /api/model          switch model/runner on a parked member (localhost-only)
 
 Also provides background lifecycle helpers (`start_server`, `stop_server`,
@@ -1004,6 +1005,49 @@ def _handle_reconcile(payload: dict[str, Any], default_root: str) -> tuple[int, 
     return HTTPStatus.OK, out
 
 
+def _handle_reset_session(payload: dict[str, Any], default_root: str) -> tuple[int, dict[str, Any]]:
+    raw_root = str(payload.get("root") or default_root or "").strip()
+    if not raw_root:
+        return HTTPStatus.BAD_REQUEST, {"error": "missing board root"}
+    norm = _norm_root(raw_root)
+    if not boards.has_board(norm):
+        return HTTPStatus.NOT_FOUND, {"error": f"no swarm board at {norm}"}
+
+    name = str(payload.get("name") or "").strip()
+    if not name:
+        return HTTPStatus.BAD_REQUEST, {"error": "missing member name"}
+    force = bool(payload.get("force"))
+
+    b = engine.Board(norm)
+    m = (b.load().get("members") or {}).get(name)
+    if m is None:
+        return HTTPStatus.NOT_FOUND, {"error": f"no member {name!r}"}
+
+    state = m.get("state")
+    is_busy = False
+    if tmuxrun is not None:
+        try:
+            is_busy = bool(tmuxrun.member_busy(b.member_dir(name)))
+        except Exception:
+            is_busy = False
+    if (state == "working" or is_busy) and not force:
+        return HTTPStatus.CONFLICT, {
+            "error": (
+                f"member {name!r} is currently working; wait for it to park, "
+                "or pass force=true to reset its session anyway"
+            )
+        }
+
+    res = b.reset_session(name)
+    return HTTPStatus.OK, {
+        "ok": True,
+        "name": name,
+        "state": state,
+        "session_reset": True,
+        "previous_session_id": res.get("previous_session_id", ""),
+    }
+
+
 def _handle_model(payload: dict[str, Any], default_root: str) -> tuple[int, dict[str, Any]]:
     raw_root = str(payload.get("root") or default_root or "").strip()
     if not raw_root:
@@ -1362,7 +1406,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
         if not self._require_auth_if_needed(is_mutation=True):
             return
 
-        if path not in ("/api/post", "/api/reconcile", "/api/model"):
+        if path not in ("/api/post", "/api/reconcile", "/api/reset-session", "/api/model"):
             self._send_json(HTTPStatus.NOT_FOUND, {"error": f"unknown route: {path}"})
             return
 
@@ -1391,6 +1435,8 @@ class DashboardHandler(BaseHTTPRequestHandler):
             code, res = _handle_post_message(payload, default_root)
         elif path == "/api/reconcile":
             code, res = _handle_reconcile(payload, default_root)
+        elif path == "/api/reset-session":
+            code, res = _handle_reset_session(payload, default_root)
         else:
             code, res = _handle_model(payload, default_root)
 

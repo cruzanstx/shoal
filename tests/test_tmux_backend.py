@@ -776,6 +776,65 @@ try:
         check("reconcile --reset-session reports session_reset", rec_out.get("session_reset"), True)
         check("reconcile --reset-session clears last_session_id",
               wb.load()["members"]["wt"].get("last_session_id"), "")
+
+        print("tmux backend — reset_session mid-turn and before harvest survives stale session_id")
+        # 1) Live tmux turn: reset_session while running must survive turn completion
+        t_started = os.path.join(wroot, "tmux_race.started")
+        t_proceed = os.path.join(wroot, "tmux_race.proceed")
+        t_race_script = os.path.join(wroot, "tmux_race_worker.py")
+        with open(t_race_script, "w", encoding="utf-8") as f:
+            f.write(
+                "import os, time\n"
+                f"open({t_started!r}, 'w').close()\n"
+                "deadline = time.monotonic() + 15.0\n"
+                f"while not os.path.exists({t_proceed!r}) and time.monotonic() < deadline:\n"
+                "    time.sleep(0.05)\n"
+                "print('session_id: stale-tmux-midturn')\n"
+            )
+        wb.post("coordinator", "@wt mid-turn reset race")
+        epoch_before = int(wb.load()["members"]["wt"].get("session_epoch") or 0)
+
+        def _tmux_reset_mid_turn():
+            deadline = time.monotonic() + 15.0
+            while not os.path.exists(t_started) and time.monotonic() < deadline:
+                time.sleep(0.05)
+            wb.reset_session("wt")
+            open(t_proceed, "w").close()
+
+        t_resetter = threading.Thread(target=_tmux_reset_mid_turn, daemon=True)
+        t_resetter.start()
+        try:
+            r_wt_race = engine_mod.run_worker(
+                wb, "wt", f"{sys.executable} {t_race_script}", backend="tmux"
+            )
+        finally:
+            t_resetter.join(timeout=5.0)
+        wt_after_race = wb.load()["members"]["wt"]
+        check("tmux mid-turn race finished rc=0", r_wt_race.get("rc"), 0)
+        check("tmux mid-turn reset bumped session_epoch",
+              wt_after_race.get("session_epoch"), epoch_before + 1)
+        check("tmux mid-turn reset survives finishing turn's session_id",
+              wt_after_race.get("last_session_id"), "")
+
+        # 2) Async harvest_turn: reset_session before harvest must block stale capture
+        wb.add("wh", "warm harvest worker", resume=True)
+        wb.set_cursor("wh", wb.head())
+        wh_dir = wb.member_dir("wh")
+        os.makedirs(wh_dir, exist_ok=True)
+        with open(os.path.join(wh_dir, "turn.log"), "w", encoding="utf-8") as f:
+            f.write("=== turn 2026-12-04 00:00:00 ===\nsession_id: stale-harvest-sid\n")
+        with open(os.path.join(wh_dir, "turn.HRV1.exit"), "w", encoding="utf-8") as f:
+            f.write("0 HRV1")
+        wb.patch_member("wh", state="working", turn_nonce="HRV1",
+                        turn_last=wb.head(), turn_session_epoch=0,
+                        last_session_id="old-harvest-sid")
+        wb.reset_session("wh")
+        harv = engine_mod.harvest_turn(wb, "wh")
+        wh_after = wb.load()["members"]["wh"]
+        check("harvest_turn still settles the finished turn", harv.get("harvested"), True)
+        check("harvest_turn clears turn_session_epoch", wh_after.get("turn_session_epoch"), None)
+        check("harvest_turn skips stale session_id after reset_session",
+              wh_after.get("last_session_id"), "")
     finally:
         shutil.rmtree(wroot, ignore_errors=True)
 finally:

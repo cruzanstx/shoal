@@ -569,6 +569,75 @@ try:
            b.load()["members"]["warm-cli"]["state"], b.load()["members"]["warm-cli"].get("last_session_id")),
           (0, True, True, "waiting", ""))
 
+    # session_only (--session-only) across tool, /shoal, and CLI, plus CLI error exit code
+    check("SWARM_RECONCILE schema has session_only boolean default False",
+          (tools.SWARM_RECONCILE["parameters"]["properties"].get("session_only", {}).get("type"),
+           tools.SWARM_RECONCILE["parameters"]["properties"].get("session_only", {}).get("default")),
+          ("boolean", False))
+    check("/shoal help lists reconcile --session-only",
+          "--session-only" in plugin._slash("help"), True)
+
+    # Tool: session_only refuses working member without force, succeeds with force without touching state
+    b.patch_member("warm-t", state="working", last_session_id="sess-busy")
+    rec_busy = json.loads(tools.handle_reconcile({"root": tmp, "name": "warm-t", "session_only": True}))
+    check("swarm_reconcile{session_only: true} refuses working member without force",
+          (rec_busy.get("reconciled"), rec_busy.get("session_reset"), rec_busy.get("busy"),
+           b.load()["members"]["warm-t"]["state"], b.load()["members"]["warm-t"].get("last_session_id")),
+          (False, False, True, "working", "sess-busy"))
+    rec_force = json.loads(tools.handle_reconcile({"root": tmp, "name": "warm-t", "session_only": True, "force": True}))
+    check("swarm_reconcile{session_only: true, force: true} clears session only",
+          (rec_force.get("reconciled"), rec_force.get("session_reset"), rec_force.get("state"),
+           b.load()["members"]["warm-t"]["state"], b.load()["members"]["warm-t"].get("last_session_id")),
+          (False, True, "working", "working", ""))
+
+    # Quota-paused member stays paused with fail_streak/retry metadata/cursor intact across tool, /shoal, CLI
+    cursor_before = b.cursor("warm-t")
+    b.patch_member("warm-t", state="paused", fail_streak=3, fail_at=1000, fail_seq=7,
+                   retry_after=2000, last_fail_kind="quota", last_session_id="sess-q")
+    rec_so_tool = json.loads(tools.handle_reconcile({"root": tmp, "name": "warm-t", "session_only": True}))
+    m_after_tool = b.load()["members"]["warm-t"]
+    check("swarm_reconcile{session_only: true} keeps quota-paused member paused and resets session",
+          (rec_so_tool, m_after_tool["state"], m_after_tool["fail_streak"], m_after_tool["fail_at"],
+           m_after_tool["fail_seq"], m_after_tool["retry_after"], m_after_tool["last_fail_kind"],
+           m_after_tool.get("last_session_id"), b.cursor("warm-t")),
+          ({"name": "warm-t", "state": "paused", "reconciled": False, "session_reset": True},
+           "paused", 3, 1000, 7, 2000, "quota", "", cursor_before))
+
+    b.patch_member("warm-t", state="paused", fail_streak=3, fail_at=1000, fail_seq=7,
+                   retry_after=2000, last_fail_kind="quota", last_session_id="sess-q")
+    rec_so_slash = json.loads(plugin._slash(f"reconcile {tmp} --name warm-t --session-only"))
+    m_after_slash = b.load()["members"]["warm-t"]
+    check("/shoal reconcile --session-only keeps quota-paused member paused and resets session",
+          (rec_so_slash, m_after_slash["state"], m_after_slash["fail_streak"],
+           m_after_slash["last_fail_kind"], m_after_slash.get("last_session_id"), b.cursor("warm-t")),
+          ({"name": "warm-t", "state": "paused", "reconciled": False, "session_reset": True},
+           "paused", 3, "quota", "", cursor_before))
+
+    b.patch_member("warm-t", state="paused", fail_streak=3, fail_at=1000, fail_seq=7,
+                   retry_after=2000, last_fail_kind="quota", last_session_id="sess-q")
+    rc, rec_so_cli = _run_cli(["--root", tmp, "reconcile", "--name", "warm-t", "--session-only"])
+    m_after_cli = b.load()["members"]["warm-t"]
+    check("cli reconcile --session-only keeps quota-paused member paused and resets session",
+          (rc, rec_so_cli, m_after_cli["state"], m_after_cli["fail_streak"],
+           m_after_cli["last_fail_kind"], m_after_cli.get("last_session_id"), b.cursor("warm-t")),
+          (0, {"name": "warm-t", "state": "paused", "reconciled": False, "session_reset": True},
+           "paused", 3, "quota", "", cursor_before))
+
+    # reconcile --reset-session (without --session-only) still un-pauses + resets
+    b.patch_member("warm-t", state="paused", fail_streak=3, fail_at=1000, fail_seq=7,
+                   retry_after=2000, last_fail_kind="quota", last_session_id="sess-q")
+    rc, rec_unpause_cli = _run_cli(["--root", tmp, "reconcile", "--name", "warm-t", "--reset-session"])
+    m_after_unpause = b.load()["members"]["warm-t"]
+    check("cli reconcile --reset-session without --session-only still un-pauses and resets",
+          (rc, rec_unpause_cli["reconciled"], rec_unpause_cli["session_reset"],
+           m_after_unpause["state"], m_after_unpause["fail_streak"], m_after_unpause.get("last_session_id")),
+          (0, True, True, "waiting", 0, ""))
+
+    # CLI reconcile error returns exit code 1
+    rc_err, cli_rec_err = _run_cli(["--root", tmp, "reconcile", "--name", "nosuch"])
+    check("cli reconcile --name nosuch exits with code 1 and prints error",
+          (rc_err, "error" in cli_rec_err), (1, True))
+
     print("plugin surface — swarm_ui, /swarm ui, and cli ui status")
     ui_st = json.loads(tools.handle_ui({"action": "status"}))
     check("swarm_ui status reports running bool", isinstance(ui_st.get("running"), bool), True)

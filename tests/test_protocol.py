@@ -17,6 +17,7 @@ from swarm import (  # noqa: E402
     Board,
     _build_worker_argv,
     _build_worker_env,
+    _capture_turn_session_id,
     addresses,
     channel_mentions,
     mentions,
@@ -362,6 +363,94 @@ try:
           'ARGV=["--tag=t4"]' in (r_w4.get("stdout") or ""), True)
     check("post-reset turn without session_id does not resurrect old id from turn.log",
           b_res.load()["members"]["warm"].get("last_session_id"), "")
+
+    print("\nsession_epoch — backward compat, reset bump, and in-flight reset race")
+    b_ep = Board(os.path.join(tmp, "epoch-test"))
+    b_ep.init("epoch test")
+    b_ep.add("legacy", "legacy member without session_epoch", resume=True)
+    check("new member initializes session_epoch to 0",
+          b_ep.load()["members"]["legacy"].get("session_epoch"), 0)
+
+    # Remove session_epoch to simulate a pre-existing members.json without the field
+    r_leg = b_ep.load()
+    r_leg["members"]["legacy"].pop("session_epoch", None)
+    r_leg["members"]["legacy"]["last_session_id"] = "legacy-sid-0"
+    b_ep.save(r_leg)
+    check("missing session_epoch absent in raw roster",
+          "session_epoch" in b_ep.load()["members"]["legacy"], False)
+    rst_leg1 = b_ep.reset_session("legacy")
+    check("reset_session on missing session_epoch bumps 0 -> 1",
+          (rst_leg1.get("session_epoch"), b_ep.load()["members"]["legacy"].get("session_epoch")),
+          (1, 1))
+    check("reset_session clears legacy last_session_id",
+          b_ep.load()["members"]["legacy"].get("last_session_id"), "")
+    rst_leg2 = b_ep.reset_session("legacy")
+    check("second reset_session bumps 1 -> 2",
+          (rst_leg2.get("session_epoch"), b_ep.load()["members"]["legacy"].get("session_epoch")),
+          (2, 2))
+
+    # Direct _capture_turn_session_id epoch guard checks
+    ep_log = os.path.join(b_ep.member_dir("legacy"), "turn.log")
+    with open(ep_log, "w", encoding="utf-8") as f:
+        f.write("===== 2026-12-04 00:00:00 rc=0 0.1s waking=1\nsession_id: cap-epoch-test\n")
+    check("_capture_turn_session_id skips write on stale expected_epoch",
+          _capture_turn_session_id(b_ep, "legacy", expected_epoch=1), "")
+    check("last_session_id remains empty after stale expected_epoch",
+          b_ep.load()["members"]["legacy"].get("last_session_id"), "")
+    check("_capture_turn_session_id writes when expected_epoch matches",
+          _capture_turn_session_id(b_ep, "legacy", expected_epoch=2), "cap-epoch-test")
+    check("last_session_id persisted on matching expected_epoch",
+          b_ep.load()["members"]["legacy"].get("last_session_id"), "cap-epoch-test")
+
+    # Concurrent race: reset_session called mid-turn survives finishing turn's session_id
+    b_ep.add("racer", "race test worker", resume=True)
+    b_ep.patch_member("racer", last_session_id="pre-race-sid")
+    b_ep.post("coordinator", "@racer start racing turn")
+    started_flag = os.path.join(tmp, "racer.started")
+    proceed_flag = os.path.join(tmp, "racer.proceed")
+    race_script = os.path.join(tmp, "race_worker.py")
+    with open(race_script, "w", encoding="utf-8") as f:
+        f.write(
+            "import os, sys, time\n"
+            f"open({started_flag!r}, 'w').close()\n"
+            "deadline = time.monotonic() + 10.0\n"
+            f"while not os.path.exists({proceed_flag!r}) and time.monotonic() < deadline:\n"
+            "    time.sleep(0.02)\n"
+            "print('session_id: ' + os.environ.get('RACE_SID', 'stale-race-sid'))\n"
+        )
+
+    def _reset_mid_turn():
+        deadline = time.monotonic() + 10.0
+        while not os.path.exists(started_flag) and time.monotonic() < deadline:
+            time.sleep(0.02)
+        b_ep.reset_session("racer")
+        open(proceed_flag, "w").close()
+
+    resetter = threading.Thread(target=_reset_mid_turn, daemon=True)
+    resetter.start()
+    os.environ["RACE_SID"] = "stale-race-sid"
+    try:
+        r_race = run_worker(b_ep, "racer", f"{sys.executable} {race_script}", backend="process")
+    finally:
+        os.environ.pop("RACE_SID", None)
+        resetter.join(timeout=5.0)
+
+    racer_after = b_ep.load()["members"]["racer"]
+    check("racing turn completed cleanly", r_race.get("rc"), 0)
+    check("in-flight reset_session bumped session_epoch", racer_after.get("session_epoch"), 1)
+    check("in-flight reset_session survives finishing turn's session_id",
+          racer_after.get("last_session_id"), "")
+
+    # Subsequent turn after reset captures its new session_id normally
+    b_ep.post("coordinator", "@racer post-reset turn")
+    os.environ["RACE_SID"] = "fresh-post-reset-sid"
+    try:
+        r_post = run_worker(b_ep, "racer", f"{sys.executable} {race_script}", backend="process")
+    finally:
+        os.environ.pop("RACE_SID", None)
+    check("post-reset turn rc=0", r_post.get("rc"), 0)
+    check("post-reset turn captures fresh session_id",
+          b_ep.load()["members"]["racer"].get("last_session_id"), "fresh-post-reset-sid")
 
     print("\nprocess backend — KeyboardInterrupt cleans up worker process group")
     b_int = Board(os.path.join(tmp, "interrupt-cleanup"))

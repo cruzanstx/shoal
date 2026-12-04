@@ -475,6 +475,84 @@ try:
         )
         check("POST /api/reconcile unknown member -> 404", code, 404)
 
+        # POST /api/reset-session (dedicated warm-session reset without reconciling)
+        ba.patch_member(
+            "worker-paused",
+            state="paused",
+            fail_streak=3,
+            fail_at=1700000000,
+            fail_seq=42,
+            retry_after=1700000600,
+            last_fail_kind="quota",
+            last_session_id="sess-paused",
+        )
+        paused_cursor_before = ba.cursor("worker-paused")
+
+        code, _ = http_json(
+            base_url, "/api/reset-session", method="POST",
+            body={"root": ba.root, "name": "worker-paused"},
+            headers={"Origin": "https://evil.example"},
+        )
+        check("POST /api/reset-session rejects evil Origin -> 403", code, 403)
+        check("CSRF rejected /api/reset-session preserved last_session_id",
+              ba.load()["members"]["worker-paused"]["last_session_id"], "sess-paused")
+
+        code, rs_paused = http_json(
+            base_url, "/api/reset-session", method="POST",
+            body={"root": ba.root, "name": "worker-paused"},
+        )
+        check("POST /api/reset-session quota-paused -> 200", code, 200)
+        check("POST /api/reset-session quota-paused payload",
+              (rs_paused.get("ok"), rs_paused.get("name"), rs_paused.get("state"),
+               rs_paused.get("session_reset"), rs_paused.get("previous_session_id")),
+              (True, "worker-paused", "paused", True, "sess-paused"))
+        m_paused_after = ba.load()["members"]["worker-paused"]
+        check("POST /api/reset-session cleared last_session_id", m_paused_after["last_session_id"], "")
+        check("POST /api/reset-session preserved paused state & quota metadata",
+              (m_paused_after["state"], m_paused_after["fail_streak"],
+               m_paused_after["fail_at"], m_paused_after["fail_seq"],
+               m_paused_after["retry_after"], m_paused_after["last_fail_kind"],
+               ba.cursor("worker-paused")),
+              ("paused", 3, 1700000000, 42, 1700000600, "quota", paused_cursor_before))
+
+        ba.patch_member("worker-busy", state="working", last_session_id="sess-working-99")
+        code, rs_busy_err = http_json(
+            base_url, "/api/reset-session", method="POST",
+            body={"root": ba.root, "name": "worker-busy"},
+        )
+        check("POST /api/reset-session refuses working without force -> 409", code, 409)
+        check("POST /api/reset-session working error has error key", "error" in rs_busy_err, True)
+        check("POST /api/reset-session working without force preserved session & state",
+              (ba.load()["members"]["worker-busy"]["state"],
+               ba.load()["members"]["worker-busy"]["last_session_id"]),
+              ("working", "sess-working-99"))
+
+        code, rs_busy_force = http_json(
+            base_url, "/api/reset-session", method="POST",
+            body={"root": ba.root, "name": "worker-busy", "force": True},
+        )
+        check("POST /api/reset-session working with force=True -> 200", code, 200)
+        check("POST /api/reset-session working force payload",
+              (rs_busy_force.get("ok"), rs_busy_force.get("state"),
+               rs_busy_force.get("session_reset"), rs_busy_force.get("previous_session_id")),
+              (True, "working", True, "sess-working-99"))
+        check("POST /api/reset-session working force kept state=working & cleared session",
+              (ba.load()["members"]["worker-busy"]["state"],
+               ba.load()["members"]["worker-busy"]["last_session_id"]),
+              ("working", ""))
+
+        code, _ = http_json(
+            base_url, "/api/reset-session", method="POST",
+            body={"root": ba.root, "name": "no-such-worker"},
+        )
+        check("POST /api/reset-session unknown member -> 404", code, 404)
+
+        code, _ = http_json(
+            base_url, "/api/reset-session", method="POST",
+            body={"root": ba.root, "name": ""},
+        )
+        check("POST /api/reset-session missing name -> 400", code, 400)
+
     finally:
         srv.shutdown()
         srv.server_close()
@@ -650,7 +728,13 @@ try:
                   all(tok in html_str for tok in ("readonlyPill", "profilePill", "postReadonlyBar", "inspectorReadonlyNotice")),
                   True)
             check("dashboard_ui.html has warm-session inspector & reset controls",
-                  all(tok in html_str for tok in ("Warm Session", "inspWarmSession", "sessionRow", "resetSessionBtn", "Reset Session", "reset_session")),
+                  all(tok in html_str for tok in ("Warm Session", "inspWarmSession", "sessionRow", "resetSessionBtn", "Reset Session", "/api/reset-session")),
+                  True)
+            rs_fn_idx = html_str.find("function handleResetSession()")
+            rs_fn_end = html_str.find("function handleReconcile()", rs_fn_idx) if rs_fn_idx != -1 else -1
+            rs_fn_src = html_str[rs_fn_idx:rs_fn_end] if rs_fn_idx != -1 and rs_fn_end != -1 else ""
+            check("dashboard_ui.html handleResetSession posts to /api/reset-session",
+                  'apiPost("/api/reset-session"' in rs_fn_src and "/api/reconcile" not in rs_fn_src,
                   True)
 
             code, bdata = http_json(ro_url, "/api/boards")
@@ -669,12 +753,13 @@ try:
                 ("/api/model", {"root": ba.root, "name": "forked-dev", "model": "evil-model"}),
                 ("/api/reconcile", {"root": ba.root, "name": "forked-dev"}),
                 ("/api/reconcile", {"root": ba.root, "name": "worker-warm", "reset_session": True}),
+                ("/api/reset-session", {"root": ba.root, "name": "worker-warm"}),
             ):
                 code, err = http_json(ro_url, ep, method="POST", body=payload)
                 check(f"readonly POST {ep} -> 403", code, 403)
                 check(f"readonly POST {ep} error mentions read-only", "read-only" in err.get("error", ""), True)
             check("readonly POSTs did not mutate board", ba.head(), head_ro)
-            check("readonly POST /api/reconcile reset_session preserved last_session_id",
+            check("readonly POST /api/reconcile & /api/reset-session preserved last_session_id",
                   ba.load()["members"]["worker-warm"]["last_session_id"], "sess-ro-keep")
         finally:
             srv_ro.shutdown()
@@ -796,6 +881,38 @@ try:
                   (200, True, "sess-solo-auth"))
             check("authorized reset_session cleared last_session_id",
                   bb.load()["members"]["solo"]["last_session_id"], "")
+
+            # POST /api/reset-session enforces auth token (no header -> 401, cookie-only -> 401, evil Origin -> 403, header -> 200)
+            bb.patch_member("solo", resume=True, last_session_id="sess-solo-rs")
+            code, _ = http_json(
+                lt_url, "/api/reset-session", method="POST",
+                body={"root": bb.root, "name": "solo"},
+            )
+            check("loopback+token POST /api/reset-session without token -> 401", code, 401)
+            code, _ = http_json(
+                lt_url, "/api/reset-session", method="POST",
+                body={"root": bb.root, "name": "solo"},
+                headers={"Cookie": f"shoal_token={TOKEN}"},
+            )
+            check("loopback+token POST /api/reset-session cookie-only -> 401", code, 401)
+            code, _ = http_json(
+                lt_url, "/api/reset-session", method="POST",
+                body={"root": bb.root, "name": "solo"},
+                headers={"Authorization": f"Bearer {TOKEN}", "Origin": "https://evil.example"},
+            )
+            check("loopback+token POST /api/reset-session evil Origin -> 403", code, 403)
+            check("rejected /api/reset-session preserved last_session_id",
+                  bb.load()["members"]["solo"]["last_session_id"], "sess-solo-rs")
+            code, rs_auth = http_json(
+                lt_url, "/api/reset-session", method="POST",
+                body={"root": bb.root, "name": "solo"},
+                headers={"Authorization": f"Bearer {TOKEN}"},
+            )
+            check("loopback+token POST /api/reset-session with header -> 200",
+                  (code, rs_auth.get("session_reset"), rs_auth.get("previous_session_id")),
+                  (200, True, "sess-solo-rs"))
+            check("authorized /api/reset-session cleared last_session_id",
+                  bb.load()["members"]["solo"]["last_session_id"], "")
         finally:
             srv_lt.shutdown()
             srv_lt.server_close()
@@ -896,6 +1013,31 @@ try:
                 headers={"Cookie": f"shoal_token={TOKEN}"},
             )
             check("non-loopback+token POST /api/post with cookie only -> 401", code, 401)
+
+            bb.patch_member("solo", resume=True, last_session_id="sess-solo-lan")
+            code, _ = http_json(
+                nt_url, "/api/reset-session", method="POST",
+                body={"root": bb.root, "name": "solo"},
+            )
+            check("non-loopback+token POST /api/reset-session without header -> 401", code, 401)
+            code, _ = http_json(
+                nt_url, "/api/reset-session", method="POST",
+                body={"root": bb.root, "name": "solo"},
+                headers={"Cookie": f"shoal_token={TOKEN}"},
+            )
+            check("non-loopback+token POST /api/reset-session cookie-only -> 401", code, 401)
+            check("non-loopback rejected /api/reset-session preserved last_session_id",
+                  bb.load()["members"]["solo"]["last_session_id"], "sess-solo-lan")
+            code, rs_lan = http_json(
+                nt_url, "/api/reset-session", method="POST",
+                body={"root": bb.root, "name": "solo"},
+                headers={"X-Shoal-Token": TOKEN},
+            )
+            check("non-loopback+token POST /api/reset-session with header -> 200",
+                  (code, rs_lan.get("session_reset"), rs_lan.get("previous_session_id")),
+                  (200, True, "sess-solo-lan"))
+            check("non-loopback authorized /api/reset-session cleared last_session_id",
+                  bb.load()["members"]["solo"]["last_session_id"], "")
         finally:
             srv_nt.shutdown()
             srv_nt.server_close()

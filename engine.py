@@ -343,6 +343,21 @@ class Board:
             fcntl.flock(lock.fileno(), fcntl.LOCK_UN)
             lock.close()
 
+    def patch_member_if_session_epoch(self, name: str, expected_epoch: int, **fields) -> bool:
+        """Update a member only if its `session_epoch` still equals `expected_epoch`, atomically."""
+        lock = self._locked()
+        try:
+            cur = self.load()
+            m = cur["members"].get(name)
+            if m is None or int(m.get("session_epoch") or 0) != int(expected_epoch):
+                return False
+            m.update(fields)
+            self._write_json(self.roster, cur)
+            return True
+        finally:
+            fcntl.flock(lock.fileno(), fcntl.LOCK_UN)
+            lock.close()
+
     def patch_member(self, name: str, **fields) -> None:
         """Update one member under the board lock.
 
@@ -722,6 +737,7 @@ class Board:
             "forked_from": fork,
             "resume": bool(resume),
             "last_session_id": "",
+            "session_epoch": 0,
         }
         self.save(roster)
         # The brief goes on the board as an @mention: it is public by design,
@@ -778,13 +794,26 @@ class Board:
 
     def reset_session(self, name: str) -> dict:
         """Clear a member's persisted `last_session_id` so its next turn starts cold."""
-        roster = self.load()
-        m = roster["members"].get(name)
-        if m is None:
-            raise SystemExit(f"no member {name!r}")
-        prev = m.get("last_session_id", "")
-        self.patch_member(name, last_session_id="")
-        return {"name": name, "reset": True, "previous_session_id": prev}
+        lock = self._locked()
+        try:
+            roster = self.load()
+            m = roster["members"].get(name)
+            if m is None:
+                raise SystemExit(f"no member {name!r}")
+            prev = m.get("last_session_id", "")
+            new_epoch = int(m.get("session_epoch") or 0) + 1
+            m["last_session_id"] = ""
+            m["session_epoch"] = new_epoch
+            self._write_json(self.roster, roster)
+        finally:
+            fcntl.flock(lock.fileno(), fcntl.LOCK_UN)
+            lock.close()
+        return {
+            "name": name,
+            "reset": True,
+            "previous_session_id": prev,
+            "session_epoch": new_epoch,
+        }
 
     # -- cursors
 
@@ -1100,13 +1129,24 @@ def _log_size(board: Board, name: str) -> int:
 
 def _capture_turn_session_id(board: Board, name: str,
                              start_offset: int | None = None,
-                             *, last_turn_only: bool = False) -> str:
-    """Read `session_id:` emitted by the completed turn and persist it."""
+                             *, last_turn_only: bool = False,
+                             expected_epoch: int | None = None) -> str:
+    """Read `session_id:` emitted by the completed turn and persist it.
+
+    When `expected_epoch` is provided, the write is skipped (returning `""`)
+    if the member's `session_epoch` was bumped (e.g. by `reset_session()`)
+    after the turn started.
+    """
     log_path = os.path.join(board.member_dir(name), "turn.log")
     sid = parse_session_id_from_log(log_path, start_offset=start_offset,
                                     last_turn_only=last_turn_only)
-    if sid:
-        board.patch_member(name, last_session_id=sid)
+    if not sid:
+        return ""
+    if expected_epoch is not None:
+        if not board.patch_member_if_session_epoch(name, expected_epoch, last_session_id=sid):
+            return ""
+        return sid
+    board.patch_member(name, last_session_id=sid)
     return sid
 
 
@@ -1344,6 +1384,10 @@ def harvest_turn(board: Board, name: str) -> dict | None:
                 "reason": "the turn changed while its marker was being read; "
                           "left for the tick that owns it"}
     last = int(m.get("turn_last") or board.cursor(name))
+    turn_epoch = now.get("turn_session_epoch")
+    if turn_epoch is None:
+        turn_epoch = m.get("turn_session_epoch")
+    expected_epoch = int(turn_epoch) if turn_epoch is not None else None
     rc = int(res["returncode"])
     # Settle atomically: the park AND the nonce clear happen only if the member
     # still owns the nonce we harvested. If another tick took it over, that tick
@@ -1352,7 +1396,8 @@ def harvest_turn(board: Board, name: str) -> dict | None:
         return {"name": name, "harvested": False, "superseded": True,
                 "reason": "the turn changed while its marker was being read; "
                           "left for the tick that owns it"}
-    _capture_turn_session_id(board, name, last_turn_only=True)
+    _capture_turn_session_id(board, name, last_turn_only=True,
+                             expected_epoch=expected_epoch)
     if m.get("role") == "narrator" and rc == 0:
         _stamp_view(board, name, last)
     return {"name": name, "harvested": True, "rc": rc, "waking": last}
@@ -1377,6 +1422,7 @@ def _park(board: Board, name: str, last: int, rc: int, role0: str,
         # is a FILE, not a roster field, so it is written inside a guarded update.
         fields = dict(state="waiting", brief_delivered=True,
                       last_turn_at=int(time.time()), turn_nonce="", turn_last=None,
+                      turn_session_epoch=None,
                       # A success must CLEAR the failure record. Leaving
                       # fail_streak set meant the backoff accumulated across
                       # unrelated weeks of failures, so the next failure after a
@@ -1415,6 +1461,7 @@ def _park(board: Board, name: str, last: int, rc: int, role0: str,
         # member was unpaused by history rather than by new work (reproduced:
         # fail_seq=4 with head=5 released the pause at once).
         fields = dict(state="waiting", turn_nonce="", turn_last=None,
+                      turn_session_epoch=None,
                       fail_streak=streak,
                       fail_at=int(time.time()),
                       fail_seq=board.head(),      # nothing at or below this is new
@@ -1599,6 +1646,7 @@ def run_worker(board: Board, name: str, cmd_template: str, dry_run: bool = False
 
     last = max((m["seq"] for m in inbox), default=board.cursor(name))
     m_meta = roster["members"].get(name, {})
+    start_epoch = int(m_meta.get("session_epoch") or 0)
     resume_enabled = bool(m_meta.get("resume"))
     active_sid = (m_meta.get("last_session_id") or "").strip() if resume_enabled else ""
     resume_args = f"--resume {shlex.quote(active_sid)}" if active_sid else ""
@@ -1673,7 +1721,8 @@ def run_worker(board: Board, name: str, cmd_template: str, dry_run: bool = False
             # stranded (Fable r5 #5). The nonce is written by start_turn itself
             # through this callback, so the two can never disagree.
             def _persist(n: str) -> None:
-                board.patch_member(name, state="working", turn_nonce=n, turn_last=last)
+                board.patch_member(name, state="working", turn_nonce=n,
+                                   turn_last=last, turn_session_epoch=start_epoch)
 
             argv = _build_worker_argv(board, name, cmd, m_meta, cmd_template=cmd_template)
             if argv:
@@ -1686,7 +1735,8 @@ def run_worker(board: Board, name: str, cmd_template: str, dry_run: bool = False
             # them left the member `working` via the persist callback with no
             # turn actually started, and a stranded `working` blocks every later
             # tick as an orphan.
-            board.patch_member(name, state="waiting", turn_nonce="", turn_last=None)
+            board.patch_member(name, state="waiting", turn_nonce="",
+                               turn_last=None, turn_session_epoch=None)
             # A busy member is a live turn, not a failure: the next tick picks it
             # up once its lock clears. Nothing was consumed.
             return {"name": name, "started": False,
@@ -1694,7 +1744,8 @@ def run_worker(board: Board, name: str, cmd_template: str, dry_run: bool = False
                     "reason": f"{type(exc).__name__}: {exc}"}
         # Persist again: harmless if the callback already did it, and it repairs
         # the case where the pane existed and no turn was typed.
-        board.patch_member(name, state="working", turn_nonce=nonce, turn_last=last)
+        board.patch_member(name, state="working", turn_nonce=nonce,
+                           turn_last=last, turn_session_epoch=start_epoch)
         wait_timeout = (TMUX_TURN_TIMEOUT if turn_timeout is None
                         else max(0.0, min(TMUX_TURN_TIMEOUT, float(turn_timeout))))
         wait_poll = 0.5 if turn_timeout is None else min(0.5, max(0.05, wait_timeout / 4.0))
@@ -1705,7 +1756,8 @@ def run_worker(board: Board, name: str, cmd_template: str, dry_run: bool = False
             # A turn that dies in the harness still has to park: leaving the
             # roster in `working` blocks every later tick as an orphan.
             _park(board, name, last, 124, role0)
-            board.patch_member(name, turn_nonce="", turn_last=None)
+            board.patch_member(name, turn_nonce="", turn_last=None,
+                               turn_session_epoch=None)
             return {"name": name, "started": True, "rc": 124, "waking": last,
                     "backend": "tmux", "session": session,
                     "reason": f"tmux turn failed: {exc}"}
@@ -1717,7 +1769,8 @@ def run_worker(board: Board, name: str, cmd_template: str, dry_run: bool = False
             # marker. It is NOT a failure of the work: nothing ran, nothing was
             # consumed, and recording a streak here would back off a healthy
             # member because another turn momentarily held its own lock.
-            board.patch_member(name, state="waiting", turn_nonce="", turn_last=None)
+            board.patch_member(name, state="waiting", turn_nonce="",
+                               turn_last=None, turn_session_epoch=None)
             return {"name": name, "started": False, "busy": True, "rc": 3,
                     "waking": last,
                     "reason": "member lock busy; another turn held it"}
@@ -1730,7 +1783,8 @@ def run_worker(board: Board, name: str, cmd_template: str, dry_run: bool = False
             tmuxrun.stop_turn(board.member_dir(name), session)
             tail = tmuxrun.capture(board.member_dir(name), lines=6)
             _park(board, name, last, 124, role0)
-            board.patch_member(name, turn_nonce="", turn_last=None)
+            board.patch_member(name, turn_nonce="", turn_last=None,
+                               turn_session_epoch=None)
             return {"name": name, "started": True, "rc": 124, "waking": last,
                     "backend": "tmux", "session": session,
                     "stalled_for": res.get("stalled_for"),
@@ -1745,7 +1799,8 @@ def run_worker(board: Board, name: str, cmd_template: str, dry_run: bool = False
                 # backend's 124 timeout path).
                 tmuxrun.stop_turn(board.member_dir(name), session)
                 _park(board, name, last, 124, role0, output="worker timeout")
-                board.patch_member(name, turn_nonce="", turn_last=None)
+                board.patch_member(name, turn_nonce="", turn_last=None,
+                                   turn_session_epoch=None)
                 return {"name": name, "started": True, "rc": 124, "waking": last,
                         "backend": "tmux", "session": session,
                         "attach": tmuxrun.attach_command(session),
@@ -1764,8 +1819,10 @@ def run_worker(board: Board, name: str, cmd_template: str, dry_run: bool = False
                     "reason": "turn still running after the wait window; left working "
                               "so the next tick harvests its real outcome"}
         _park(board, name, last, rc, role0)
-        board.patch_member(name, turn_nonce="", turn_last=None)
-        _capture_turn_session_id(board, name, start_offset=log_offset)
+        board.patch_member(name, turn_nonce="", turn_last=None,
+                           turn_session_epoch=None)
+        _capture_turn_session_id(board, name, start_offset=log_offset,
+                                 expected_epoch=start_epoch)
         if role0 == "narrator" and rc == 0:
             _stamp_view(board, name, last)
         return {"name": name, "started": True, "rc": rc, "waking": last,
@@ -1833,7 +1890,8 @@ def run_worker(board: Board, name: str, cmd_template: str, dry_run: bool = False
     with open(os.path.join(board.member_dir(name), "turn.log"), "a") as f:
         f.write(f"\n===== {time.strftime('%Y-%m-%d %H:%M:%S')} rc={rc} "
                 f"{time.time()-started:.1f}s waking={last}\n{out}\n{err}\n")
-    _capture_turn_session_id(board, name, start_offset=log_offset)
+    _capture_turn_session_id(board, name, start_offset=log_offset,
+                             expected_epoch=start_epoch)
     return {"name": name, "started": True, "rc": rc, "waking": last,
             "seconds": round(time.time() - started, 1),
             # A run failure that happens BEFORE the command starts (bad template,
@@ -2120,9 +2178,9 @@ def cmd_reconcile(a):
         # unreachable except by hand-editing members.json.
         fields = dict(state="waiting", fail_streak=0, fail_at=0,
                       fail_seq=0, retry_after=0, last_fail_kind="")
-        if reset_session:
-            fields["last_session_id"] = ""
         b.patch_member(a.name, **fields)
+        if reset_session:
+            b.reset_session(a.name)
         log = os.path.join(b.member_dir(a.name), "turn.log")
         tail = ""
         if os.path.exists(log):
@@ -2147,12 +2205,13 @@ def cmd_reconcile(a):
         b.set_cursor(a.name, b.head())
     # Clear the turn bookkeeping: a stale nonce would let a LATER harvest park a
     # different turn on this one's marker (Neon r3).
-    fields = {"state": "waiting", "turn_nonce": "", "turn_last": None}
+    fields = {"state": "waiting", "turn_nonce": "", "turn_last": None,
+              "turn_session_epoch": None}
     if a.advance:
         fields["brief_delivered"] = True
-    if reset_session:
-        fields["last_session_id"] = ""
     b.patch_member(a.name, **fields)
+    if reset_session:
+        b.reset_session(a.name)
     print(json.dumps({"name": a.name, "reconciled": True,
                       "advanced_to": b.cursor(a.name) if a.advance else None,
                       "session_reset": reset_session,

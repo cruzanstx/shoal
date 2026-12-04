@@ -3351,10 +3351,9 @@
         var m = state.selectedMember ? findMember(state.selectedMember) : null;
         if (!m || !state.currentRoot) return;
         $resetSessionBtn.disabled = true;
-        apiPost("/api/reconcile", {
+        apiPost("/api/reset-session", {
           root: state.currentRoot,
-          name: m.name,
-          reset_session: true
+          name: m.name
         }).then(function (res) {
           if (res.session_reset) {
             showToast("Reset warm session for @" + res.name, "ok");

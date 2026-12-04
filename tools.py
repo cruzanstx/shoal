@@ -266,6 +266,9 @@ SWARM_RECONCILE = {
                                      "(only when you know it is wedged)"},
             "reset_session": {"type": "boolean", "default": False,
                               "description": "Clear persisted last_session_id so the next turn starts cold"},
+            "session_only": {"type": "boolean", "default": False,
+                             "description": "Only clear persisted last_session_id without modifying "
+                                            "state, fail_streak, retry metadata, or cursor"},
             "root": {"type": "string"},
         },
         "required": ["name"],
@@ -823,7 +826,32 @@ def handle_reconcile(args: dict, **kw) -> str:
     m = b.load()["members"].get(name)
     if m is None:
         return _err(f"no member {name!r}")
+    session_only = bool(args.get("session_only", False))
     reset_session = bool(args.get("reset_session", False))
+    if session_only:
+        is_busy = m.get("state") == "working"
+        if not is_busy:
+            try:
+                from . import tmuxrun
+                is_busy = bool(tmuxrun.member_busy(b.member_dir(name)))
+            except ImportError:
+                pass
+        if is_busy and not bool(args.get("force")):
+            return json.dumps({
+                "name": name,
+                "reconciled": False,
+                "session_reset": False,
+                "busy": True,
+                "reason": "the member is currently working; wait for it, or pass "
+                          "force=true to reset its session anyway",
+            }, indent=2)
+        b.reset_session(name)
+        return json.dumps({
+            "name": name,
+            "state": m.get("state"),
+            "reconciled": False,
+            "session_reset": True,
+        }, indent=2)
     if m.get("state") not in ("working", "paused"):
         out = {"name": name, "state": m.get("state"), "reconciled": False,
                "reason": "not in a working or paused state"}

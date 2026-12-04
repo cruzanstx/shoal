@@ -975,10 +975,29 @@ class Board:
             role = m.get("role", "worker")
             pending = len(self.narrator_inbox(name) if role == "narrator"
                           else self.waking_messages(name, mutate=False))
+            # `done` is DERIVED, never stored. `waiting` alone is ambiguous: it
+            # covers both "parked with work I have not read yet" and "finished,
+            # with nothing left addressed to me".
+            #
+            # The test is per-member, not board-wide. Gating on board quiescence
+            # was wrong: one paused or backing-off peer made every idle member
+            # read as unfinished, which is exactly the confusion this fixes. A
+            # member is done when it is parked, has taken its brief, is not
+            # backing off, and nothing is addressed to it. If a peer later posts
+            # to it, `pending` becomes non-zero and it reverts to `waiting` on
+            # the next read -- no stored state to go stale.
+            done = bool(
+                m.get("state") == "waiting"
+                and m.get("brief_delivered")
+                and not m.get("killed")
+                and pending == 0
+                and int(m.get("retry_after") or 0) <= time.time()
+            )
             members.append({
                 "name": name,
                 "role": role,
                 "state": m.get("state", ""),
+                "done": done,
                 "killed": bool(m.get("killed")),
                 "cursor": self.cursor(name),
                 "wake_pending": pending,
@@ -2026,7 +2045,15 @@ def cmd_status(a):
             wait = int(m.get("retry_after") or 0) - int(time.time())
             if wait > 0:
                 note = f"  retry in {wait}s ({m.get('last_fail_kind') or 'error'})"
-        print(f"  {name:<12} {m.get('role','worker'):<9} {m.get('state',''):<8} "
+        state = m.get("state", "")
+        # Same per-member derivation as member_status. Kept in step by hand
+        # because cmd_status must not build a full status dict per row; the
+        # done-state test asserts both agree.
+        if (state == "waiting" and m.get("brief_delivered")
+                and not m.get("killed") and pending == 0
+                and (int(m.get("retry_after") or 0) - int(time.time())) <= 0):
+            state = "done"
+        print(f"  {name:<12} {m.get('role','worker'):<9} {state:<8} "
               f"cursor=#{cur:<4} head=#{head:<4} wake_pending={pending:<3} "
               f"ws={wsm:<7}{chtxt}{bd}{note}")
 

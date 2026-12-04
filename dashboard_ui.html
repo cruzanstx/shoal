@@ -1426,6 +1426,55 @@
     .clickable-pill:hover { border-color: var(--accent); color: var(--accent); }
     .muted { color: var(--text-muted); }
     .hidden { display: none !important; }
+    /* Phone layout */
+    .tab-short { display: none; }
+    @media (max-width: 640px) {
+      .app-shell { height: 100dvh; }
+      .topbar { gap: 8px; padding: 0 10px; }
+      .topbar-left { gap: 8px; }
+      .brand-title, #profilePill, #headPill, .refresh-label, #sseText { display: none; }
+      .board-select { min-width: 0; }
+      .topbar-right { gap: 6px; }
+      #refreshBtn { width: 32px; padding: 0; }
+      .sse-pill { padding: 6px; }
+
+      .nav-bar { padding: 0 6px; scrollbar-width: none; }
+      .nav-bar::-webkit-scrollbar { display: none; }
+      .nav-meta { display: none; }
+      .tabs { flex: 1; gap: 0; }
+      .tab-btn { flex: 1; justify-content: center; padding: 0 6px; gap: 5px; }
+      .tab-long { display: none; }
+      .tab-short { display: inline; }
+
+      .workspace-scroll { padding: 10px; }
+      .stats-row { grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px; margin-bottom: 10px; }
+      .stat-card { padding: 6px 7px; gap: 1px; }
+      .stat-card { justify-content: space-between; }
+      .stat-label { font-size: 9.5px; letter-spacing: 0.02em; line-height: 1.15; overflow-wrap: anywhere; }
+      .stat-val { font-size: 16px; }
+      .member-grid { grid-template-columns: minmax(0, 1fr); }
+      .tree-branch { margin-left: 8px; padding-left: 10px; }
+      .member-card.killed { opacity: 0.85; }
+
+      .inspector { width: 100vw; }
+      .inspector-kv { grid-template-columns: minmax(0, 1fr); }
+      .inspector-kv > .kv-item { grid-column: auto !important; }
+      .inspector-kv .kv-val { white-space: normal; overflow-wrap: anywhere; }
+      .log-toolbar { flex-wrap: wrap; row-gap: 6px; }
+      .model-form { grid-template-columns: minmax(0, 1fr); }
+      .model-form .btn { width: 100%; }
+      .inspector-footer { padding-bottom: calc(12px + env(safe-area-inset-bottom)); }
+
+      .feed-controls { padding: 8px 10px; }
+      .feed-controls-row > div:last-child { flex: 1; min-width: 0; }
+      .search-input { min-width: 0; flex: 1; width: 100%; }
+      .feed-stream { padding: 8px 10px; }
+      .msg-body { overflow-wrap: anywhere; }
+      .post-bar-top { flex-wrap: wrap; }
+      .post-bar-top #postAgentInput { width: auto !important; flex: 1; min-width: 0; }
+      .post-bar { padding: 8px 10px calc(8px + env(safe-area-inset-bottom)); }
+      #postTextInput { min-height: 60px; }
+    }
   </style>
 </head>
 <body>
@@ -1468,7 +1517,7 @@
             <path d="M21 12a9 9 0 1 1-2.64-6.36L21 8"></path>
             <path d="M21 3v5h-5"></path>
           </svg>
-          <span>Refresh</span>
+          <span class="refresh-label">Refresh</span>
         </button>
         <button type="button" id="themeBtn" class="btn btn-icon" title="Toggle Dark / Light theme" aria-label="Toggle theme"></button>
       </div>
@@ -1481,7 +1530,7 @@
         <nav class="nav-bar" role="tablist" aria-label="Dashboard views">
           <div class="tabs">
             <button type="button" class="tab-btn active" data-tab="topology" role="tab" aria-selected="true">
-              <span>Topology &amp; Roster</span>
+              <span class="tab-long">Topology &amp; Roster</span><span class="tab-short">Roster</span>
               <span class="tab-count" id="tabCountTopology">0</span>
             </button>
             <button type="button" class="tab-btn" data-tab="teamwork" role="tab" aria-selected="false">
@@ -1489,11 +1538,11 @@
               <span class="tab-count" id="tabCountTeamwork">—</span>
             </button>
             <button type="button" class="tab-btn" data-tab="boost" role="tab" aria-selected="false">
-              <span>Boost Runs</span>
+              <span class="tab-long">Boost Runs</span><span class="tab-short">Boost</span>
               <span class="tab-count" id="tabCountBoost">0</span>
             </button>
             <button type="button" class="tab-btn" data-tab="feed" role="tab" aria-selected="false">
-              <span>Live Board Feed</span>
+              <span class="tab-long">Live Board Feed</span><span class="tab-short">Feed</span>
               <span class="tab-count" id="tabCountFeed">0</span>
             </button>
           </div>

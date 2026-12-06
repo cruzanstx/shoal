@@ -4,6 +4,28 @@
 
 `/teamwork` layers long-horizon, milestone-gated multi-agent execution on top of `shoal`'s existing append-only board (`engine.py`), git workspaces, Landlock sandbox (`landlock_ro.py`), and per-role tmux panes (`tmuxrun.py`). Existing `/swarm` boards remain untouched.
 
+## Milestone & Gate Pipeline
+
+```mermaid
+flowchart TD
+    G["Phase 1: /grill-me scoping (scoping.json)"] --> L["Lock spec.md + integrity.json + milestones.json"]
+    L --> SEN["@sentinel (Landlock RO on #teamwork)"]
+    SEN -->|"cold-wake handoff (spec + prior summary.md)"| ORCH["@orch-mN (Landlock RO on #mN)"]
+    ORCH --> W["Milestone Workers (share git worktrees)"]
+    W -->|"land candidate SHA"| GATES["3x Parallel Landlock RO Gates"]
+    GATES --> CR["@mN-critic (architecture & spec)"]
+    GATES --> CH["@mN-challenger (edge cases & stress)"]
+    GATES --> AU["@mN-auditor (turn.log vs integrity.json)"]
+    CR --> EVAL{"All 3 pass on exact same SHA?"}
+    CH --> EVAL
+    AU --> EVAL
+    EVAL -->|"no (route findings)"| W
+    EVAL -->|"yes"| DONE["Write artifacts/mN/summary.md + kill_prefix mN-*"]
+    DONE --> NEXT{"More milestones?"}
+    NEXT -->|"yes"| ORCH
+    NEXT -->|"no"| SA["@success-auditor (Landlock RO final sign-off)"]
+```
+
 ## Design Principles
 
 1. **Cold-wake fresh-context handoffs:** Each milestone spawns a new `@orch-m<N>` whose brief points only to `teamwork/spec.md`, `teamwork/integrity.json`, and prior `teamwork/artifacts/m<K>/summary.md` files—preventing context rot across long runs.

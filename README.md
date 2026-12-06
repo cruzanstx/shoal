@@ -1,4 +1,8 @@
-# hermes-swarm
+<p align="center">
+  <img src="assets/shoal-banner.png" alt="Shoal — Multi-Agent Swarm Board for Hermes" width="100%" />
+</p>
+
+# Shoal (`hermes-swarm`)
 
 The Antigravity `/swarm` coordination protocol, as a Hermes plugin.
 
@@ -18,6 +22,24 @@ Three ideas:
 - **One board per conversation.** A Discord thread, a CLI session and a cron job
   are different conversations; they do not share a board, so several swarms can
   run at once.
+
+## Architecture
+
+<p align="center">
+  <img src="assets/shoal-architecture.png" alt="Shoal Architecture Overview" width="100%" />
+</p>
+
+```mermaid
+flowchart LR
+    C["Coordinator (Discord / CLI)"] -->|"swarm_init / swarm_add / swarm_post"| B["Append-Only Board (board.jsonl + cursors)"]
+    B -->|"@mention wake doorbell"| T["swarm_tick (bounded max)"]
+    T -->|"workspace: share (git worktree)"| W["Workers (tmux / process, opt-in --resume)"]
+    T -->|"readonly: true (Landlock RO)"| R["Reviewers & Auditors (kernel read-only)"]
+    W -->|"post [done] + commit SHA"| B
+    R -->|"post verdict + turn.log evidence"| B
+    W -->|"swarm_land"| M["Target Repo (main)"]
+    B -->|"SSE /api/events (token + CSRF guarded)"| D["Live Visualizer Dashboard (dashboard.py)"]
+```
 
 ## Install
 
@@ -72,6 +94,16 @@ Pass `--resume` on `swarm add` (or `swarm_add{resume: true}`) to opt a worker in
 - **`/teamwork`** (`hermes teamwork <status|init|start|gate|complete|scope|run>`): milestone-gated orchestration built on the swarm board. Locks `spec.md` and `integrity.json`, spawns `@sentinel` plus a fresh read-only orchestrator (`@orch-mN`) per milestone, group-spawns milestone workers and adversarial reviewers (`critic`, `challenger`, `auditor`, `success-auditor`) with Landlock read-only enforcement on reviewer roles, and enforces SHA-locked gate verdicts before milestone completion.
 - **`/grill-me` scoping** (`scope_interview` / `/teamwork scope <start|answer|compile|lock>`): Phase 1 structured scoping interview that collects constraints, required checks, forbidden shortcuts, and milestones, then compiles and locks them directly into a Teamwork board.
 - **`/boost`** (`boost_run` / `/boost <start|submit|break|status|run>`): iterative DeepCoder → Breaker solver loop with SHA-bound attempt/break verdicts and bounded rounds.
+
+```mermaid
+flowchart LR
+    S["/boost start (problem + test_cmd)"] --> DC["DeepCoder (isolated share worktree)"]
+    DC -->|"submit git SHA"| BR["Breaker (Landlock RO adversarial probe)"]
+    BR -->|"verdict: pass (exact SHA)"| RL["ready_to_land"]
+    BR -->|"verdict: break + report"| CHK{"round < max_rounds?"}
+    CHK -->|"yes (seed next round with report)"| DC
+    CHK -->|"no"| EX["exhausted"]
+```
 
 ### Bounded Autonomous Loop Driver
 

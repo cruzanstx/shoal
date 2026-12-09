@@ -268,6 +268,41 @@ def main() -> int:
                       bool(m_state.get("brief_delivered")), False)
             finally:
                 shutil.rmtree(boost_hang_dir, ignore_errors=True)
+
+            # Landlock RO Breaker EACCES deferral -> run_loop spawns next round from outer coordinator
+            boost_ro_dir = tempfile.mkdtemp(prefix="shoal-boost-ro-")
+            try:
+                rb = engine.Board(boost_ro_dir)
+                rb.init("Boost RO Defer Test")
+                rbr = boost.BoostRunner(rb)
+                rbr.start("ro1", problem="Defer round 2 on EACCES", test_cmd="true", max_rounds=3)
+                rbr.submit_attempt("ro1", sha="1111111", summary="r1")
+                orig_spawn = rbr._spawn_round
+                def _deny_spawn(*a, **kw):
+                    raise SystemExit("workspace create failed: Permission denied")
+                rbr._spawn_round = _deny_spawn
+                def_res = rbr.record_break_result("ro1", "broken", sha="1111111", report="edge case failed")
+                check("boost RO breaker EACCES defers with status=needs_next_round",
+                      def_res["status"], "needs_next_round")
+                check("boost RO breaker EACCES sets deferred=True",
+                      def_res.get("deferred"), True)
+                check("boost persisted status is needs_next_round",
+                      rbr.status("ro1")["status"], "needs_next_round")
+                # Restore outer coordinator _spawn_round and verify run_loop advances to round 2
+                rbr._spawn_round = orig_spawn
+                orig_tick = rbr.tick
+                rbr.tick = lambda *a, **kw: {"dry_run": False, "batch": [], "results": [], "started": 0, "progressed": False, "idle": {"kind": "quiescent"}}
+                try:
+                    lres = rbr.run_loop("ro1", "true", max_iterations=1, max_per_tick=1)
+                finally:
+                    rbr.tick = orig_tick
+                st_after = rbr.status("ro1")
+                check("boost run_loop spawns round 2 from needs_next_round",
+                      st_after["current_round"], 2)
+                check("boost run_loop transitions needs_next_round -> attempting",
+                      st_after["status"], "attempting")
+            finally:
+                shutil.rmtree(boost_ro_dir, ignore_errors=True)
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 

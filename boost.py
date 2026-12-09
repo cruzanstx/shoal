@@ -350,11 +350,29 @@ class BoostRunner:
                 "next_round": None,
             }
 
+        state["status"] = "needs_next_round" if auto_next else "broken"
         self._save(run_id, state)
         next_coder = None
         if auto_next:
-            nxt = self._spawn_round(run_id, prior_failure=report.strip() or "candidate failed break-it check")
-            next_coder = nxt["coder"]
+            try:
+                nxt = self._spawn_round(run_id, prior_failure=report.strip() or "candidate failed break-it check")
+                next_coder = nxt["coder"]
+            except (PermissionError, SystemExit) as exc:
+                # When called from inside a Landlock RO Breaker sandbox, creating
+                # the next round's git worktree on the read-only target repo hits
+                # EACCES. Keep status='needs_next_round' so the outer coordinator's
+                # run_loop()/tick() spawns the next round cleanly.
+                msg = str(exc)
+                if isinstance(exc, SystemExit) and "Permission denied" not in msg and "Read-only" not in msg:
+                    raise
+                return {
+                    "run_id": run_id,
+                    "round": rrec["round"],
+                    "status": "needs_next_round",
+                    "next_round": rrec["round"] + 1,
+                    "next_coder": None,
+                    "deferred": True,
+                }
         return {
             "run_id": run_id,
             "round": rrec["round"],
@@ -495,6 +513,14 @@ class BoostRunner:
                     stop_reason = "timeout"
                     break
                 tick_kwargs["turn_timeout"] = remaining
+
+            if not dry_run and state["status"] == "needs_next_round":
+                full = self._load(run_id)
+                prior = ""
+                if full.get("rounds"):
+                    prior = full["rounds"][-1].get("breaker_report") or ""
+                self._spawn_round(run_id, prior_failure=prior or "candidate failed break-it check")
+                state = self.status(run_id)
 
             before_status = state["status"]
             before_round = state["current_round"]

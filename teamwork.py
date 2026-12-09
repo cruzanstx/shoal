@@ -17,6 +17,8 @@ append-only swarm board without replacing /swarm:
 """
 from __future__ import annotations
 
+import contextlib
+import fcntl
 import json
 import os
 import re
@@ -247,6 +249,18 @@ class TeamworkBoard:
     def _save_state(self, state: dict[str, Any]) -> None:
         state["updated_at"] = _utc_now()
         _write_json_atomic(self.milestones_path, state)
+
+    @contextlib.contextmanager
+    def _state_lock(self):
+        """Serialize read-modify-write updates to milestones.json across parallel workers."""
+        os.makedirs(self.tw_dir, exist_ok=True)
+        lock_path = os.path.join(self.tw_dir, ".milestones.lock")
+        with open(lock_path, "a+") as lf:
+            fcntl.flock(lf.fileno(), fcntl.LOCK_EX)
+            try:
+                yield
+            finally:
+                fcntl.flock(lf.fileno(), fcntl.LOCK_UN)
 
     def _add_member(
         self,
@@ -554,30 +568,31 @@ class TeamworkBoard:
         if not sha_clean:
             raise ValueError("git SHA is required for gate verdicts")
 
-        state = self._load_state()
-        entry = {
-            "role": role,
-            "verdict": verdict_norm,
-            "sha": sha_clean,
-            "summary": summary.strip(),
-            "evidence_log": evidence_log.strip(),
-            "seq": int(seq or 0),
-            "recorded_at": _utc_now(),
-        }
+        with self._state_lock():
+            state = self._load_state()
+            entry = {
+                "role": role,
+                "verdict": verdict_norm,
+                "sha": sha_clean,
+                "summary": summary.strip(),
+                "evidence_log": evidence_log.strip(),
+                "seq": int(seq or 0),
+                "recorded_at": _utc_now(),
+            }
 
-        if role == "success-auditor":
-            state["final_audit"] = entry
-            if verdict_norm == "pass":
-                state["status"] = "completed"
+            if role == "success-auditor":
+                state["final_audit"] = entry
+                if verdict_norm == "pass":
+                    state["status"] = "completed"
+                self._save_state(state)
+                return {"milestone": "final", **entry}
+
+            target = self._find_milestone(state, milestone_id)
+            target["gate_verdicts"][role] = entry
+            if target["status"] == "active":
+                target["status"] = "gating"
             self._save_state(state)
-            return {"milestone": "final", **entry}
-
-        target = self._find_milestone(state, milestone_id)
-        target["gate_verdicts"][role] = entry
-        if target["status"] == "active":
-            target["status"] = "gating"
-        self._save_state(state)
-        return {"milestone": milestone_id, **entry}
+            return {"milestone": milestone_id, **entry}
 
     def evaluate_gates(
         self,

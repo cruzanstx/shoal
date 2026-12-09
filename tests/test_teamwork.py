@@ -387,6 +387,37 @@ def main() -> int:
                           bool(m_state.get("brief_delivered")), False)
                 finally:
                     shutil.rmtree(tw_hang_dir, ignore_errors=True)
+
+                # Concurrent parallel gate verdict recording (fcntl.flock serialization)
+                import concurrent.futures as _cf
+                tw_conc_dir = tempfile.mkdtemp(prefix="shoal-tw-conc-")
+                try:
+                    cb = engine.Board(tw_conc_dir)
+                    cb.init("Concurrent Gates Test")
+                    ctw = teamwork.TeamworkBoard(cb)
+                    ctw.init_teamwork(
+                        goal="Concurrent gate locking",
+                        spec="# Spec",
+                        milestones=[{"id": "m1", "title": "M1", "acceptance": "All 3 gates"}],
+                    )
+                    ctw.start_milestone("m1")
+                    sha_c = "deadbeef" * 5
+                    def _rec(role):
+                        ev = "members/m1-w/turn.log" if role == "auditor" else ""
+                        return teamwork.TeamworkBoard(engine.Board(tw_conc_dir)).record_gate_verdict(
+                            "m1", role, "pass", sha=sha_c, summary=f"{role} ok", evidence_log=ev
+                        )
+                    with _cf.ThreadPoolExecutor(max_workers=3) as pool:
+                        futs = [pool.submit(_rec, r) for r in ("critic", "challenger", "auditor")]
+                        for fut in futs:
+                            fut.result()
+                    ev_c = ctw.evaluate_gates("m1", current_sha=sha_c)
+                    check("concurrent 3-gate record_gate_verdict preserves all 3 verdicts",
+                          sorted(ev_c["verdicts"].keys()), ["auditor", "challenger", "critic"])
+                    check("concurrent 3-gate evaluation passes with zero lost updates",
+                          ev_c["passed"], True)
+                finally:
+                    shutil.rmtree(tw_conc_dir, ignore_errors=True)
         finally:
             shutil.rmtree(tw_bound_dir, ignore_errors=True)
     finally:
